@@ -13,7 +13,9 @@ VARIANTS (fixed before the first run)
          for exactly the same days, so it earns the stock minus the market.
          The hedge pays the same 0.10% round trip.
   B      200-DAY BRAKE: when SPY's close on the signal day is below its
-         200-day average, at most 3 positions may be open (else 10).
+         200-day average, a new position opens only if fewer than 3 are
+         open (else fewer than 10). Positions already held are not closed
+         early; they run to their normal exit.
 DECISION Adopt the variant with the higher Sharpe over 2005-2026 among those
          whose worst drawdown is better than -30%. If neither qualifies, BNF
          stays out of the live book.
@@ -33,6 +35,7 @@ POS = 0.10
 MAX_POS = 10
 BRAKE_MAX = 3
 DD_LIMIT = -0.30
+ENTERED = []           # diagnostics: (entry day, ticker) of every position opened, for audits
 
 
 def book(data, spy, variant):
@@ -51,12 +54,14 @@ def book(data, spy, variant):
         by_day.setdefault(s[0], []).append(s)
     days = pd.DatetimeIndex(sorted(set().union(*[set(d.index) for d in data.values()])))
     open_pos, out = [], []
+    ENTERED.clear()
     for day in days:
         for ts, tk, eb, ex, _, sday in by_day.get(day, []):
             cap = MAX_POS
             if variant == "B" and sday in below.index and bool(below.get(sday, False)):
                 cap = BRAKE_MAX
             if len(open_pos) < cap:
+                ENTERED.append((day, tk))
                 open_pos.append({"tk": tk, "eb": eb, "ex": ex, "i": eb})
         r, keep = 0.0, []
         spy_ok = day in c_spy.index
