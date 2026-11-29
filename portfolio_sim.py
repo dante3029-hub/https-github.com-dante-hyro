@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-portfolio_sim.py -- the three surviving edges as one portfolio. Runs on the server
+portfolio_sim.py -- the surviving edges as one portfolio (updated 29 Nov 2026:
+S/R break retired; crypto = trend 10/40, funding carry, momentum, OI rank). Runs on the server
 (needs Yahoo Finance for stocks; pulls the crypto sleeves from GitHub).
 
   python3 portfolio_sim.py
@@ -36,7 +37,7 @@ POS_FRAC = 0.10
 MAX_POS = 10
 PEAK_OPEN = 0          # diagnostics: most positions ever open at once
 CRYPTO_URL = ("https://raw.githubusercontent.com/dante3029-hub/https-github.com-dante-hyro/"
-              "research/nov-2026/results/crypto_sleeves_daily.csv")
+              "research/nov-2026/results/crypto_candidates_daily.csv")
 
 
 def bnf_book(data):
@@ -131,27 +132,32 @@ def main() -> int:
 
     # calendar-day panel; stocks earn 0 on weekends and holidays
     idx = pd.date_range(cr.index.min(), cr.index.max(), freq="D")
-    P = pd.DataFrame({"bnf_stocks": bnf.reindex(idx).fillna(0.0),
-                      "sr_break": cr["sr_6h"].reindex(idx).fillna(0.0),
-                      "oi_rank": cr["oirank_h3"].reindex(idx).fillna(0.0)})
-    P = P[P.index >= P.index[60]]
+    P = pd.DataFrame({"bnf_stocks": bnf.reindex(idx).fillna(0.0)})
+    for c in ("trend", "carry", "momentum", "oi_rank"):
+        P[c] = cr[c].reindex(idx).fillna(0.0)
+    P = P[(P.drop(columns="bnf_stocks") != 0).any(axis=1).cumsum() > 0]
     mid = P.index[len(P) // 2]
     vol1 = P[P.index < mid].std()
     target = 0.10 / math.sqrt(365)                      # each sleeve at 10%/yr vol
     S = P * (target / vol1)
 
-    print(f"\n  2. The three together, {P.index[0].date()} -> {P.index[-1].date()} (each sleeve at equal risk)")
-    print("    correlations: " + "  ".join(f"{a}/{b} {S[a].corr(S[b]):+.2f}"
-                                          for a, b in (("bnf_stocks", "sr_break"), ("bnf_stocks", "oi_rank"),
-                                                       ("sr_break", "oi_rank"))))
+    print(f"\n  2. Together, {P.index[0].date()} -> {P.index[-1].date()} (each sleeve at equal risk)")
+    print("  daily correlations:")
+    print("  " + S.corr().round(2).to_string().replace("\n", "\n  "))
     head()
     for col in S:
         line(col, S[col])
-    combo = S.mean(axis=1)
-    line("COMBINED", combo)
-    line("COMBINED, half returns", combo - combo.mean() / 2)
+    books = {
+        "crypto 3 (trend+carry+mom)": ["trend", "carry", "momentum"],
+        "crypto 3 + BNF stocks": ["trend", "carry", "momentum", "bnf_stocks"],
+        "crypto 4 + BNF stocks": ["trend", "carry", "momentum", "oi_rank", "bnf_stocks"],
+    }
+    for name, cols in books.items():
+        line(name, S[cols].mean(axis=1))
+    combo = S[books["crypto 3 + BNF stocks"]].mean(axis=1)
+    line("  that, half returns", combo - combo.mean() / 2)
 
-    print("\n  3. What an account would see, scaled to a chosen risk level")
+    print("\n  3. 'crypto 3 + BNF stocks' as an account, scaled to a chosen risk level")
     print(f"    {'yearly volatility':<22}{'backtest /yr':>13}{'planning /yr':>13}{'per week':>10}{'worst DD':>10}{'planning DD':>12}")
     base_vol = combo.std() * math.sqrt(365)
     for tv in (0.10, 0.15, 0.20):
