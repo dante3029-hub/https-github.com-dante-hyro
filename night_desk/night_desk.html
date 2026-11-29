@@ -346,6 +346,57 @@ tr.click:hover td { background: var(--accent-soft); }
    ],
    "strategies": [
     {
+     "id": "xa-trend-crypto",
+     "name": "Crypto trend 10/40",
+     "status": "paper",
+     "summary": "Long coins whose 10-day average is above the 40-day, short the rest, each sized to equal volatility.",
+     "rules": [
+      "Daily, top 30 coins",
+      "+1 if SMA10 > SMA40 at yesterday's close, else −1",
+      "Equal volatility (20-day), gross 1x"
+     ],
+     "evidence": {
+      "t": 2.95,
+      "months": "25 of 36 months up (2020–23)",
+      "note": "Published rule, tested once. 2020–23: excess Sharpe 1.54 / 0.94 by half, t 2.95 (PASS). 2023–26: excess +0.81 / +0.38, t 1.25. Positive in all four halves. Loses after steep declines, earns in bull runs."
+     },
+     "gate": "Passed on never-seen 2020–23 data."
+    },
+    {
+     "id": "funding-carry",
+     "name": "Funding carry",
+     "status": "paper",
+     "summary": "Weekly: long the 5 coins with the cheapest funding, short the 5 where longs pay most.",
+     "rules": [
+      "Trailing 7-day mean funding",
+      "Long cheapest 5, short richest 5, dollar-neutral",
+      "Hold 7 days, 7 staggered sub-books"
+     ],
+     "evidence": {
+      "t": 2.33,
+      "months": "22 of 36 months up (2020–23)",
+      "note": "2020–23: excess 1.90 / 1.05, t 2.33 (PASS). 2023–26: +0.15 / +1.32, t 1.74. 0.66 correlated with OI rank — run one or the other, not both at full size."
+     },
+     "gate": "Passed on never-seen 2020–23 data."
+    },
+    {
+     "id": "xs-momentum",
+     "name": "Crypto momentum",
+     "status": "testing",
+     "summary": "Weekly: long the 6 coins with the best 21-day return, short the worst 6 (Liu, Tsyvinski & Wu, J. Finance 2022).",
+     "rules": [
+      "21-day return to yesterday's close",
+      "Long top 6, short bottom 6",
+      "Hold 7 days, 7 staggered sub-books"
+     ],
+     "evidence": {
+      "t": 1.83,
+      "months": "21 of 36 months up (2020–23)",
+      "note": "Excess positive in all four halves (1.33, 1.12, 0.79, 1.17) but t 1.83 and 1.93 — each just under 2. Combined across both samples ≈ 2.7."
+     },
+     "gate": "Paper alongside the others; promote if live tracks the backtest."
+    },
+    {
      "id": "oi-rank",
      "name": "OI rank",
      "status": "paper",
@@ -364,27 +415,6 @@ tr.click:hover td { background: var(--accent-soft); }
       "note": "Excess Sharpe over 40 random books. Lost about 10% of its edge out of sample, the least of any sleeve tested."
      },
      "gate": "Passed on direction and stability; 12 months cannot reach t = 2 even for a real edge, so it stays at paper until more history confirms it."
-    },
-    {
-     "id": "bnf-dip",
-     "name": "Deep dip (BNF)",
-     "status": "testing",
-     "summary": "Buys a coin after its daily close falls 20% or more below its 25-day average, sells the rebound.",
-     "rules": [
-      "Daily bars, top-30 coins",
-      "Long when the close is ≥20% below the 25-day SMA",
-      "Exit on a close back at the SMA, or after 10 days",
-      "No stop in the test (worst trade −58%), so size must be small"
-     ],
-     "evidence": {
-      "fit": null,
-      "oos": null,
-      "t": 2.04,
-      "months": "25 of 34 months up",
-      "note": "+3.76% per trade vs +0.57% for random entries on the same coin and hold (400 trades). Held on the 33 other coins: +2.82%, t 2.78. Edge is shrinking each year: 7.1% (2023), 6.1%, 2.8%, 1.2% (2026)."
-     },
-     "gate": "Survivorship check on older data that includes coins that died (2019–2022), then paper trading.",
-     "blocker": "Data only covers coins still listed today, which flatters dip-buying."
     },
     {
      "id": "candle-book",
@@ -442,6 +472,10 @@ tr.click:hover td { background: var(--accent-soft); }
   }
  ],
  "retired": [
+  {
+   "name": "BNF dip-buy on crypto",
+   "why": "With dead coins included (Binance 2020–23, LUNA/FTT): +2.30% per trade vs +2.65% for random entries; worst trade −100%. The 2023–26 edge was survivorship and fading."
+  },
   {
    "name": "S/R break 6h (OI-expanding filter)",
    "why": "Lookahead: the OI filter read OI at the END of the entry candle, 6h after entry. Fixed, 2023 excess over random is −0.14 (was +1.58); only the in-sample period stays positive."
