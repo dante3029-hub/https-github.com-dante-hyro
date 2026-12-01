@@ -11,7 +11,8 @@ at the close of the trigger bar, so a trade enters at the NEXT open.
 labels(o,h,l,c,v) -> list of (entry_bar, side, kind); kind 'label' or 'diamond' (re-break)."""
 import numpy as np, pandas as pd
 LB = 20
-def labels(o, h, l, c, v, keep_diamonds=False):
+def labels(o, h, l, c, v, keep_diamonds=False, marks=None):
+    """marks: optional list; receives (entry_bar, 'red'|'green') for every diamond Pine plots"""
     n = len(c); buy = True; vol = np.zeros(n)
     for i in range(n):
         if np.isfinite(c[i]) and np.isfinite(o[i]):
@@ -43,6 +44,9 @@ def labels(o, h, l, c, v, keep_diamonds=False):
         elif res_holds: res_is_sup = False
         if brk_sup: sup_is_res = True
         elif sup_holds: sup_is_res = False
+        if t + 1 < n and marks is not None:
+            if res_holds or (brk_sup and prev_sir): marks.append((t + 1, "red"))
+            if sup_holds or (brk_res and prev_ris): marks.append((t + 1, "green"))
         if t + 1 < n:
             if brk_res and not prev_ris: out.append((t + 1, 1, "label"))
             elif brk_res and keep_diamonds: out.append((t + 1, 1, "diamond"))
