@@ -67,7 +67,10 @@ if __name__ == "__main__":
     rg = np.random.default_rng(zlib.crc32(b"pead")); rows = []
     for tk, d in data.items():
         for ts, side, r, ctl, i in trades(d, events_for(tk), rg):
-            s0, s1 = spy.open.asof(ts), spy.close.asof(d.index[i + HOLD - 1]) if spy is not None else (np.nan, np.nan)
-            rows.append((tk, ts, side, r, ctl, side * (r + RT - (s1 / s0 - 1)) if spy is not None else np.nan))
+            vs = np.nan
+            if spy is not None:
+                s0, s1 = spy.open.asof(ts), spy.close.asof(d.index[i + HOLD - 1])
+                vs = (r + RT) - side * (s1 / s0 - 1)              # the trade's return minus SPY's, in the trade's direction
+            rows.append((tk, ts, side, r, ctl, vs))
     if not rows: sys.exit("  no earnings events downloaded (Yahoo may be blocking; try again later)")
     report(pd.DataFrame(rows, columns=["tk", "ts", "side", "r", "ctrl", "vs_spy"]), spy)
