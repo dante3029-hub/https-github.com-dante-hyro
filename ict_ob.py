@@ -9,6 +9,7 @@
            through the stop it counts as a loss; target checked from the next bar
   trade    2R target, 48 bars max, 0.17% round trip in R
   control  20 random bars per trade, same coin, side and stop %, market entry
+  FIXED 4 Dec (2): candidate trades sorted by ENTRY bar before the one-trade-per-coin rule (selection leak).
   FIXED 4 Dec after Dante queried the trade count: each swing level breaks only once (17% were repeats),
            and one trade per coin at a time (setups during an open trade are skipped)
   bars     1h, 4h, 12h; top 30; 2023-26.  6 cells -> pass needs monthly t > 2.5 and both halves > 0"""
@@ -51,21 +52,23 @@ def run(tf, mode, rg):
         d = EA.load_bars(coin, tf)
         if d is None or len(d) < 400: continue
         o, h, l, c = (d[k].to_numpy(float) for k in ("open", "high", "low", "close"))
-        busy = -1
+        cands = []
         for t, side, zh, zl in setups(o, h, l, c):
-            if t <= busy: continue                        # one trade per coin at a time
             stop = zl if side > 0 else zh
             if mode == "form":
-                i = t + 1; r = Q.resolve(o, h, l, c, i, side, stop)
-                e = o[i] if i < len(o) else np.nan
+                i = t + 1
+                if i >= len(o): continue
+                cands.append((i, side, o[i], stop, "market"))
             else:
-                edge = zh if side > 0 else zl; i = None
-                for j in range(t + 1, min(t + 101, len(c) - 1)):
-                    if (side > 0 and l[j] <= edge) or (side < 0 and h[j] >= edge): i = j; break
+                edge = zh if side > 0 else zl
+                i = next((j for j in range(t + 1, min(t + 101, len(c) - 1)) if (l[j] <= edge if side > 0 else h[j] >= edge)), None)
                 if i is None: continue
-                e = min(edge, o[i]) if side > 0 else max(edge, o[i])
-                r = limit_resolve(o, h, l, c, i, side, e, stop)
-            if r is None or not np.isfinite(e): continue
+                cands.append((i, side, min(edge, o[i]) if side > 0 else max(edge, o[i]), stop, "limit"))
+        busy = -1
+        for i, side, e, stop, kind in sorted(cands, key=lambda x: x[0]):   # FIX: time order before one-trade-per-coin
+            if i <= busy or not np.isfinite(e): continue
+            r = Q.resolve(o, h, l, c, i, side, stop) if kind == "market" else limit_resolve(o, h, l, c, i, side, e, stop)
+            if r is None: continue
             busy = exit_bar(h, l, c, i, side, e, stop)
             pct = abs(stop - e) / e; ctl = []
             for s in rg.integers(60, len(c) - Q.MAXB - 1, 20):

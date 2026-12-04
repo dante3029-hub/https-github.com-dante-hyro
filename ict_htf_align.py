@@ -47,7 +47,7 @@ def run(mode, rg):
         o, h, l, c = (d[k].to_numpy(float) for k in ("open", "high", "low", "close")); n = len(c)
         F = hourly_filter(d); busy = -1
         allowed = {s: np.flatnonzero(F[100:n - Q.MAXB - 1] == s) + 100 for s in (1, -1)}
-        for i, side, e, stop, kind in trades(o, h, l, c, mode):
+        for i, side, e, stop, kind in sorted(trades(o, h, l, c, mode), key=lambda x: x[0]):
             if i <= busy or not np.isfinite(e) or F[i] != side: continue
             r = OB.limit_resolve(o, h, l, c, i, side, e, stop) if kind == "limit" else Q.resolve(o, h, l, c, i, side, stop)
             if r is None: continue

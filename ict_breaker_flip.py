@@ -7,7 +7,8 @@
            original trade, on the other side; 2R; 48 bars; fill bar hitting the stop = loss
   FIX 4 Dec: first run filled at the touch and counted that bar's earlier low as a stop-out (wrong intrabar
            order: 0/44 months). Entry is now the NEXT bar's open, market order.
-  one trade per coin; control 20 random bars same side/stop %; 0.17% round trip; 3 cells -> t > 2.2, halves > 0"""
+  one trade per coin; control 20 random bars same side/stop %; 0.17% round trip; 3 cells -> t > 2.2, halves > 0  FIX 4 Dec (2): candidate trades sorted by ENTRY bar before the one-trade-per-coin rule (selection leak).
+"""
 import math, numpy as np, pandas as pd
 import event_audit as EA, short_risk as SR, fvg_revisit as FV, ict_eqhl as Q, ict_ob as OB
 def run(tf, rg):
@@ -16,16 +17,16 @@ def run(tf, rg):
         d = EA.load_bars(coin, tf)
         if d is None or len(d) < 400: continue
         o, h, l, c = (d[k].to_numpy(float) for k in ("open", "high", "low", "close")); n = len(c); busy = -1
+        cands = []
         for t, ob_side, zh, zl in OB.setups(o, h, l, c):
             b = next((j for j in range(t + 1, min(t + 101, n - 1)) if (c[j] < zl if ob_side > 0 else c[j] > zh)), None)
             if b is None: continue
             edge = zl if ob_side > 0 else zh; fade_stop = zh if ob_side > 0 else zl
             i = next((j for j in range(b + 1, min(b + 101, n - 1)) if (h[j] >= edge if ob_side > 0 else l[j] <= edge)), None)
-            if i is None or i <= busy: continue
-            side = ob_side                                   # flipped: through the zone
-            i += 1                                           # FIX: market entry at the NEXT open (no intrabar guessing)
-            if i >= n - 1 or not np.isfinite(o[i]): continue
-            e = o[i]; risk = abs(fade_stop - edge); stop = e - side * risk
+            if i is None or i + 1 >= n - 1 or not np.isfinite(o[i + 1]): continue
+            e = o[i + 1]; cands.append((i + 1, ob_side, e, e - ob_side * abs(fade_stop - edge), abs(fade_stop - edge)))
+        for i, side, e, stop, risk in sorted(cands, key=lambda x: x[0]):   # FIX: time order before one-trade-per-coin
+            if i <= busy: continue
             r = Q.resolve(o, h, l, c, i, side, stop)
             if r is None: continue
             busy = OB.exit_bar(h, l, c, i, side, e, stop)

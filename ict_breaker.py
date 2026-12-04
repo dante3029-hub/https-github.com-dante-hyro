@@ -6,7 +6,8 @@
            short at the OB low (or the bar's open if it opens above it); stop = OB high; 2R; 48 bars max.
            Mirror for a broken bearish OB -> long. Limit fill counts a loss if the fill bar hits the stop.
   one trade per coin at a time; control as ict_ob (20 random bars, same side and stop %); 0.17% round trip
-  1h / 4h / 12h -> 3 cells: pass needs monthly t > 2.2 and both halves > 0"""
+  1h / 4h / 12h -> 3 cells: pass needs monthly t > 2.2 and both halves > 0  FIX 4 Dec (2): candidate trades sorted by ENTRY bar before the one-trade-per-coin rule (selection leak).
+"""
 import math, numpy as np, pandas as pd
 import event_audit as EA, short_risk as SR, fvg_revisit as FV, ict_eqhl as Q, ict_ob as OB
 def run(tf, rg):
@@ -15,13 +16,16 @@ def run(tf, rg):
         d = EA.load_bars(coin, tf)
         if d is None or len(d) < 400: continue
         o, h, l, c = (d[k].to_numpy(float) for k in ("open", "high", "low", "close")); n = len(c); busy = -1
+        cands = []
         for t, ob_side, zh, zl in OB.setups(o, h, l, c):
             b = next((j for j in range(t + 1, min(t + 101, n - 1)) if (c[j] < zl if ob_side > 0 else c[j] > zh)), None)
             if b is None: continue
             side = -ob_side; edge = zl if ob_side > 0 else zh; stop = zh if ob_side > 0 else zl
             i = next((j for j in range(b + 1, min(b + 101, n - 1)) if (h[j] >= edge if side < 0 else l[j] <= edge)), None)
-            if i is None or i <= busy: continue
-            e = max(edge, o[i]) if side < 0 else min(edge, o[i])
+            if i is None: continue
+            cands.append((i, side, max(edge, o[i]) if side < 0 else min(edge, o[i]), stop))
+        for i, side, e, stop in sorted(cands, key=lambda x: x[0]):      # FIX: time order before one-trade-per-coin
+            if i <= busy: continue
             r = OB.limit_resolve(o, h, l, c, i, side, e, stop)
             if r is None: continue
             busy = OB.exit_bar(h, l, c, i, side, e, stop)
