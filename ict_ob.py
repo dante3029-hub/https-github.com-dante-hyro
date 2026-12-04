@@ -9,6 +9,8 @@
            through the stop it counts as a loss; target checked from the next bar
   trade    2R target, 48 bars max, 0.17% round trip in R
   control  20 random bars per trade, same coin, side and stop %, market entry
+  FIXED 4 Dec after Dante queried the trade count: each swing level breaks only once (17% were repeats),
+           and one trade per coin at a time (setups during an open trade are skipped)
   bars     1h, 4h, 12h; top 30; 2023-26.  6 cells -> pass needs monthly t > 2.5 and both halves > 0"""
 import math, numpy as np, pandas as pd
 import event_audit as EA, short_risk as SR, fvg_revisit as FV, ict_eqhl as Q, level_bos as LB
@@ -27,23 +29,31 @@ def limit_resolve(o, h, l, c, i, side, entry, stop):
     else: r = Q.TR
     return r - Q.RT * entry / risk
 def setups(o, h, l, c):
-    sh, sl = LB.swings(h, l); n = len(c); out = []
+    sh, sl = LB.swings(h, l); n = len(c); out = []; used = set()
     for t in range(2, n - 1):
         for side, lvl in ((1, sh[t - 1]), (-1, sl[t - 1])):
-            if not np.isfinite(lvl): continue
+            if not np.isfinite(lvl) or (side, lvl) in used: continue
             if side > 0 and not (c[t] > lvl and c[t - 1] <= lvl): continue
             if side < 0 and not (c[t] < lvl and c[t - 1] >= lvl): continue
             k = next((j for j in range(t - 1, max(t - 21, 0), -1) if (c[j] < o[j] if side > 0 else c[j] > o[j])), None)
+            used.add((side, lvl))                     # each swing level can be broken only once
             if k is None: continue
             out.append((t, side, h[k], l[k]))
     return out
+def exit_bar(h, l, c, i, side, entry, stop):
+    risk = (entry - stop) * side; tgt = entry + side * Q.TR * risk; j1 = min(i + Q.MAXB, len(c))
+    for j in range(i, j1):
+        if (side > 0 and (l[j] <= stop or h[j] >= tgt)) or (side < 0 and (h[j] >= stop or l[j] <= tgt)): return j
+    return j1 - 1
 def run(tf, mode, rg):
     rows = []
     for coin in FV.top_by_liquidity(SR.universe(), EA.load_bars, 30):
         d = EA.load_bars(coin, tf)
         if d is None or len(d) < 400: continue
         o, h, l, c = (d[k].to_numpy(float) for k in ("open", "high", "low", "close"))
+        busy = -1
         for t, side, zh, zl in setups(o, h, l, c):
+            if t <= busy: continue                        # one trade per coin at a time
             stop = zl if side > 0 else zh
             if mode == "form":
                 i = t + 1; r = Q.resolve(o, h, l, c, i, side, stop)
@@ -56,6 +66,7 @@ def run(tf, mode, rg):
                 e = min(edge, o[i]) if side > 0 else max(edge, o[i])
                 r = limit_resolve(o, h, l, c, i, side, e, stop)
             if r is None or not np.isfinite(e): continue
+            busy = exit_bar(h, l, c, i, side, e, stop)
             pct = abs(stop - e) / e; ctl = []
             for s in rg.integers(60, len(c) - Q.MAXB - 1, 20):
                 cr = Q.resolve(o, h, l, c, s, side, o[s] * (1 - side * pct))
