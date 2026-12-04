@@ -6,6 +6,7 @@
   exit "trail" no target, no time limit: hard initial stop intrabar; from the entry bar's close on, a trailing stop
                at (best close since entry) -/+ 3 x ATR14, never loosened, never looser than the initial stop;
                hit intrabar on later bars (fill at the trail, or the open if it gaps through)
+  min_stop_atr optional: skip trades whose stop is closer than this many ATR14 (default 0 = off)
   costs        0.17% round trip, charged in R
   control      20 random bars per trade: same coin, side, initial stop %, same exit
   null         fake_world(): path-consistent random-walk bars (12 ticks per bar) with each coin's real volatility"""
@@ -39,12 +40,13 @@ def two_r(o, h, l, c, atr, i, side, stop):
         if (side > 0 and (l[j] <= stop or h[j] >= tgt)) or (side < 0 and (h[j] >= stop or l[j] <= tgt)): return r, j
     return r, j1 - 1
 EXITS = {"2R": two_r, "trail": trail}
-def evaluate(bars, cand_fn, exit_name, rg, n_ctrl=20):
+def evaluate(bars, cand_fn, exit_name, rg, n_ctrl=20, min_stop_atr=0.0):
     ex = EXITS[exit_name]; rows = []
     for coin, d in bars.items():
         o, h, l, c = (d[k].to_numpy(float) for k in ("open", "high", "low", "close")); n = len(c); A = atr14(h, l, c); busy = -1
         for i, side, stop in sorted(cand_fn(o, h, l, c), key=lambda x: x[0]):
             if i <= busy or i >= n - 1 or not (np.isfinite(o[i]) and np.isfinite(stop)) or (o[i] - stop) * side <= 0: continue
+            if min_stop_atr and not (abs(o[i] - stop) >= min_stop_atr * A[i - 1]): continue    # stop too tight to trade
             res = ex(o, h, l, c, A, i, side, stop)
             if res is None: continue
             r, busy = res; pct = abs(o[i] - stop) / o[i]; ctl = []
