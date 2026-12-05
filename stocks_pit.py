@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """stocks_pit.py -- the three stock 'Maybes' on a SURVIVORSHIP-FREE universe (6 Dec 2026). Fixed before running.
-  universe   point-in-time S&P 500 since 2010: today's members (Wikipedia 'List of S&P 500 companies') walked back
-             through the 'Selected changes' table (date, added, removed). A stock counts only on days it was a member.
+  universe   point-in-time S&P 500 since 2010 from github.com/fja05680/sp500 (dated membership snapshots; Wikipedia
+             removed its changes table). A stock counts only on days it was a member.
              Prices: Yahoo (auto-adjusted); long-delisted names are often missing -> coverage is reported.
   1 MOMENTUM 12-1   month-end: rank members with data by return from t-252 to t-21; hold the top 10 equal weight for
              the month; 0.10%/side on turnover. Control: 10 random members, 40 seeds.
@@ -17,36 +17,20 @@
   internet; pip install lxml if pandas.read_html asks)."""
 import sys, io, math, zlib, urllib.request, numpy as np, pandas as pd
 START, SPLIT = "2010-01-01", pd.Timestamp("2018-01-01")
-WIKI = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 def yahoo(t): return t.replace(".", "-")
+PIT_URL = ("https://raw.githubusercontent.com/fja05680/sp500/a2430f2af0c79ddf0748e91de11bdeb1616ab5a7/"
+          "S%26P%20500%20Historical%20Components%20%26%20Changes%20(Updated).csv")   # pinned version, checked 6 Dec 2026
 def membership():
-    req = urllib.request.Request(WIKI, headers={"User-Agent": "Mozilla/5.0 (research script)"})
-    html = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
-    tabs = pd.read_html(io.StringIO(html))
-    flat = lambda df: ["_".join(str(x) for x in c).strip() if isinstance(c, tuple) else str(c) for c in df.columns]
-    cur_t = next((t for t in tabs if any(str(c).lower() == "symbol" for c in flat(t))), None)
-    ch = next((t for t in tabs if any("added" in c.lower() for c in flat(t)) and any("removed" in c.lower() for c in flat(t))), None)
-    if cur_t is None or ch is None:
-        sys.exit("  Wikipedia layout changed: could not find the constituents and changes tables. Tables seen: "
-                 + " | ".join(", ".join(flat(t))[:120] for t in tabs[:4]))
-    cur_t = cur_t.copy(); cur_t.columns = flat(cur_t)
-    cur = set(cur_t[[c for c in cur_t.columns if c.lower() == "symbol"][0]].astype(str).str.strip())
-    ch = ch.copy(); ch.columns = flat(ch)
-    pick = lambda f, what: next((c for c in ch.columns if f(c.lower())), None) or sys.exit(f"  no {what} column in: {list(ch.columns)}")
-    dcol = pick(lambda c: "date" in c, "date")
-    acol = pick(lambda c: "added" in c and ("ticker" in c or "symbol" in c), "added-ticker")
-    rcol = pick(lambda c: "removed" in c and ("ticker" in c or "symbol" in c), "removed-ticker")
-    print(f"  Wikipedia tables: {len(cur)} current members; changes columns used: {dcol} | {acol} | {rcol}")
-    ch["d"] = pd.to_datetime(ch[dcol], errors="coerce"); ch = ch.dropna(subset=["d"]).sort_values("d", ascending=False)
-    events, mem = [], set(cur)
-    for _, r in ch.iterrows():                         # walk backwards: undo each change
-        a, rm = str(r[acol]).strip(), str(r[rcol]).strip()
-        events.append((r["d"], set(mem)))              # membership valid FROM this date on
-        if a and a != "nan": mem.discard(a)
-        if rm and rm != "nan": mem.add(rm)
-        if r["d"] < pd.Timestamp(START): break
-    events.append((pd.Timestamp("1990-01-01"), set(mem)))
-    events.sort(key=lambda x: x[0])
+    """Point-in-time S&P 500 membership from github.com/fja05680/sp500 (dated snapshots since 1996, from Andreas
+    Clenow's 'Trading Evolved' list, updated from index announcements). Wikipedia removed its changes table in 2026.
+    Tickers ending '-YYYYMM' are old symbols of removed/delisted firms: Yahoo has no prices for them, so they count
+    as missing coverage (their losses are NOT in the test -- reported)."""
+    raw = urllib.request.urlopen(urllib.request.Request(PIT_URL, headers={"User-Agent": "research script"}), timeout=60).read()
+    df = pd.read_csv(io.BytesIO(raw)); df["date"] = pd.to_datetime(df["date"])
+    df = df[df.date >= pd.Timestamp(START) - pd.Timedelta(days=400)].sort_values("date")
+    events = [(d, set(str(t).split(","))) for d, t in zip(df.date, df.tickers)]
+    cur = events[-1][1]
+    print(f"  membership file: {len(events)} snapshots, {events[0][0].date()} -> {events[-1][0].date()}, {len(cur)} members at the end")
     return cur, events
 def mask_for(events, days, tickers):
     M = pd.DataFrame(False, index=days, columns=tickers); ev = events + [(pd.Timestamp("2100-01-01"), None)]
