@@ -23,11 +23,20 @@ def membership():
     req = urllib.request.Request(WIKI, headers={"User-Agent": "Mozilla/5.0 (research script)"})
     html = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
     tabs = pd.read_html(io.StringIO(html))
-    cur = set(tabs[0]["Symbol"].astype(str).str.strip())
-    ch = tabs[1].copy(); ch.columns = ["_".join(str(x) for x in c).strip() if isinstance(c, tuple) else str(c) for c in ch.columns]
-    dcol = [c for c in ch.columns if c.lower().startswith("date")][0]
-    acol = [c for c in ch.columns if "added" in c.lower() and "ticker" in c.lower()][0]
-    rcol = [c for c in ch.columns if "removed" in c.lower() and "ticker" in c.lower()][0]
+    flat = lambda df: ["_".join(str(x) for x in c).strip() if isinstance(c, tuple) else str(c) for c in df.columns]
+    cur_t = next((t for t in tabs if any(str(c).lower() == "symbol" for c in flat(t))), None)
+    ch = next((t for t in tabs if any("added" in c.lower() for c in flat(t)) and any("removed" in c.lower() for c in flat(t))), None)
+    if cur_t is None or ch is None:
+        sys.exit("  Wikipedia layout changed: could not find the constituents and changes tables. Tables seen: "
+                 + " | ".join(", ".join(flat(t))[:120] for t in tabs[:4]))
+    cur_t = cur_t.copy(); cur_t.columns = flat(cur_t)
+    cur = set(cur_t[[c for c in cur_t.columns if c.lower() == "symbol"][0]].astype(str).str.strip())
+    ch = ch.copy(); ch.columns = flat(ch)
+    pick = lambda f, what: next((c for c in ch.columns if f(c.lower())), None) or sys.exit(f"  no {what} column in: {list(ch.columns)}")
+    dcol = pick(lambda c: "date" in c, "date")
+    acol = pick(lambda c: "added" in c and ("ticker" in c or "symbol" in c), "added-ticker")
+    rcol = pick(lambda c: "removed" in c and ("ticker" in c or "symbol" in c), "removed-ticker")
+    print(f"  Wikipedia tables: {len(cur)} current members; changes columns used: {dcol} | {acol} | {rcol}")
     ch["d"] = pd.to_datetime(ch[dcol], errors="coerce"); ch = ch.dropna(subset=["d"]).sort_values("d", ascending=False)
     events, mem = [], set(cur)
     for _, r in ch.iterrows():                         # walk backwards: undo each change
