@@ -16,7 +16,9 @@ Rules fixed before this run, identical to ms_exits.py on 2023-26 (nothing re-cho
   control the same positions circularly shifted (20 draws per coin)
   PRIMARY B (added 6 Dec after regime_filter.py, fixed before this run): E2, but a trade is only
           taken if ADX(14) > 25 on its entry bar; exits unchanged
-  verdict PRIMARY E2 and PRIMARY B, each: monthly-clustered excess t > 2.0 AND excess positive in both halves
+  PRIMARY C (added 6 Dec after flow_confirm.py, fixed before this run): E2, but a trade is only
+          taken if the entry bar's volume > 1.5x its 20-bar average (prior bars); exits unchanged
+  verdict PRIMARY E2, B and C, each: monthly-clustered excess t > 2.0 AND excess positive in both halves
           (H1 Sep 2019 - Jun 2021, H2 Jul 2021 - Jan 2023) AND Sharpe > 0
   null    the same on random-walk bars (--null), should show no edge
 
@@ -86,7 +88,7 @@ def load():
                 df = pd.read_csv(io.BytesIO(raw), header=None)
                 if not str(df.iloc[0, 0]).replace(".", "").isdigit():
                     df = df.iloc[1:]
-                df = df.iloc[:, :5]; df.columns = ["t", "open", "high", "low", "close"]
+                df = df.iloc[:, :6]; df.columns = ["t", "open", "high", "low", "close", "volume"]
                 parts.append(df)
             except Exception as e:
                 print(f"  bad file {p}: {e}", flush=True)
@@ -94,8 +96,8 @@ def load():
             continue
         d = pd.concat(parts).astype(float)
         d.index = pd.to_datetime(d.t.astype("int64"), unit="ms"); d = d[~d.index.duplicated()].sort_index()
-        d = d[["open", "high", "low", "close"]]
-        d = d[(d > 0).all(axis=1)]
+        d = d[["open", "high", "low", "close", "volume"]]
+        d = d[(d[["open", "high", "low", "close"]] > 0).all(axis=1)]
         if len(d) > 300:
             bars[s] = d
         print(f"  {i+1}/{len(SYMBOLS)} {s}: {len(d)} bars", flush=True)
@@ -188,7 +190,12 @@ def structure(h, l, c, n):
     return sdir, lh, ll
 
 
-def positions(kind, o, h, l, c):
+def positions(kind, o, h, l, c, v=None):
+    if kind == "E2VOL":
+        vavg = pd.Series(v).rolling(20).mean().shift(1).to_numpy()
+        with np.errstate(invalid="ignore"):
+            ok = (v > 1.5 * vavg).astype(float)
+        return gate(positions("E2", o, h, l, c), ok)
     if kind == "E2ADX":
         with np.errstate(invalid="ignore"):
             ok = (adx(h, l, c, 14) > 25).astype(float)
@@ -238,7 +245,8 @@ def evaluate(bars, kind, rg, n_ctrl=20):
     sig, ctl, trades = {}, {}, 0
     for coin, d in bars.items():
         o, h, l, c = (d[k].to_numpy(float) for k in ("open", "high", "low", "close"))
-        pos = positions(kind, o, h, l, c)
+        v = d["volume"].to_numpy(float) if "volume" in d else None
+        pos = positions(kind, o, h, l, c, v)
         s, p = coin_pnl(d, pos); sig[coin] = s; trades += int((p.diff().abs() > 0).sum())
         v = np.where(np.isfinite(pos))[0]
         if len(v) < 100:
@@ -274,12 +282,16 @@ def fake_world(real, seed):
         tick = 100 * np.exp(np.cumsum(g.normal(0, sig / math.sqrt(12), n * 12 + 1)))
         seg = np.lib.stride_tricks.sliding_window_view(tick, 13)[::12][:n]
         out[coin] = pd.DataFrame({"open": seg[:, 0], "high": seg.max(axis=1), "low": seg.min(axis=1), "close": seg[:, -1]}, index=d.index)
+        if "volume" in d:
+            out[coin]["volume"] = d["volume"].to_numpy()     # real volume, fake prices
     return out
 
 
 def run(bars, rg, prefix=""):
     report(f"{prefix}E2 engulfing or swing (PRIMARY)", *evaluate(bars, "E2", rg), primary=not prefix)
     report(f"{prefix}E2 + ADX(14)>25 entry (PRIMARY B)", *evaluate(bars, "E2ADX", rg), primary=not prefix)
+    if all("volume" in d for d in bars.values()):
+        report(f"{prefix}E2 + volume>1.5x avg entry (PRIMARY C)", *evaluate(bars, "E2VOL", rg), primary=not prefix)
     report(f"{prefix}E0 ST/MS disagree", *evaluate(bars, "E0", rg), primary=False)
     report(f"{prefix}E3 3 ATR chandelier", *evaluate(bars, "E3", rg), primary=False)
 
@@ -289,7 +301,8 @@ def main():
     if "--selftest" in sys.argv:
         idx = pd.date_range("2019-09-01", "2023-01-31", freq="12h")
         base = {f"C{i}": pd.DataFrame({"close": np.ones(len(idx))}, index=idx) for i in range(6)}
-        base = {k: v.assign(close=np.exp(np.random.default_rng(i).normal(0, 0.03, len(idx)).cumsum()) * 100)
+        base = {k: v.assign(close=np.exp(np.random.default_rng(i).normal(0, 0.03, len(idx)).cumsum()) * 100,
+                            volume=np.random.default_rng(100 + i).lognormal(10, 0.5, len(idx)))
                 for i, (k, v) in enumerate(base.items())}
         print("selftest on random-walk bars (expect no edge, no crash):")
         run(fake_world(base, 1), rg, prefix="fake ")
