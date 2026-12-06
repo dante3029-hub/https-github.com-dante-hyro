@@ -27,7 +27,7 @@ Control: the same position series circularly shifted (20 draws) -- same time in 
 same number of trades, wrong timing. Bar: excess t > 2.6 (24 cells), both halves > 0, Sharpe > 0.
 Null: fake_world random-walk bars for the daily swing-10 cells.
 
-USAGE  python3 -u ms_lab.py
+USAGE  python3 -u ms_lab.py [1d|4h|12h ...]
 """
 import math, warnings
 import numpy as np, pandas as pd
@@ -153,7 +153,7 @@ def load(tf):
     out = {}
     for coin in FV.top_by_liquidity(SR.universe(), EA.load_bars, 30):
         d = EA.load_bars(coin, 1)
-        d = d[d.index >= D0].resample("1D" if tf == "1d" else "4h").agg(
+        d = d[d.index >= D0].resample({"1d": "1D", "4h": "4h", "12h": "12h"}[tf]).agg(
             {"open": "first", "high": "max", "low": "min", "close": "last"}).dropna()
         if len(d) > 300:
             out[coin] = d
@@ -161,17 +161,23 @@ def load(tf):
 
 
 def main():
+    import sys
     rg = np.random.default_rng(20)
     kinds = ["MS", "ST+MS", "ST+MS+HL", "ST+MS+ATR"]
-    for tf in ("1d", "4h"):
+    tfs = sys.argv[1:] or ["1d", "4h"]
+    for tf in tfs:
         bars = load(tf)
         print(f"\n== {tf}, {len(bars)} coins, 2023-26 ==")
         for n in (5, 10, 20):
             for k in kinds:
                 report(f"{k} swing {n}", *evaluate(bars, k, n, rg))
             print()
-    print("== null: random-walk bars, daily, swing 10 ==")
-    daily = load("1d")
+    if sys.argv[1:]:
+        tf = tfs[0]
+    else:
+        tf = "1d"
+    print(f"== null: random-walk bars, {tf}, swing 10 ==")
+    daily = load(tf)
     for seed in (1, 2):
         fake = S.fake_world(daily, seed)
         for k in kinds:
