@@ -14,7 +14,9 @@ Rules fixed before this run, identical to ms_exits.py on 2023-26 (nothing re-cho
           also shown: E0 exit on Supertrend/structure disagreement, E3 3xATR chandelier
   book    each coin sized by 1 / trailing 30-bar vol, equal across coins, 0.085% per side
   control the same positions circularly shifted (20 draws per coin)
-  verdict PRIMARY E2 only: monthly-clustered excess t > 2.0 AND excess positive in both halves
+  PRIMARY B (added 6 Dec after regime_filter.py, fixed before this run): E2, but a trade is only
+          taken if ADX(14) > 25 on its entry bar; exits unchanged
+  verdict PRIMARY E2 and PRIMARY B, each: monthly-clustered excess t > 2.0 AND excess positive in both halves
           (H1 Sep 2019 - Jun 2021, H2 Jul 2021 - Jan 2023) AND Sharpe > 0
   null    the same on random-walk bars (--null), should show no edge
 
@@ -127,6 +129,51 @@ def supertrend_dir(H, L, C, n=10, mult=3.0):
     return d
 
 
+def adx(h, l, c, n=14):
+    """Wilder ADX. Returns an array aligned to the bars."""
+    up = h[1:] - h[:-1]
+    dn = l[:-1] - l[1:]
+    pdm = np.where((up > dn) & (up > 0), up, 0.0)
+    ndm = np.where((dn > up) & (dn > 0), dn, 0.0)
+    tr = np.maximum(h[1:] - l[1:],
+                    np.maximum(abs(h[1:] - c[:-1]), abs(l[1:] - c[:-1])))
+    out = np.full(len(c), np.nan)
+    if len(c) < 2 * n + 2:
+        return out
+    atr_s = tr[:n].sum(); p_s = pdm[:n].sum(); n_s = ndm[:n].sum()
+    dx_hist = []
+    for i in range(n, len(tr)):
+        atr_s = atr_s - atr_s / n + tr[i]
+        p_s = p_s - p_s / n + pdm[i]
+        n_s = n_s - n_s / n + ndm[i]
+        if atr_s <= 0:
+            continue
+        pdi = 100 * p_s / atr_s; ndi = 100 * n_s / atr_s
+        s = pdi + ndi
+        dx = 100 * abs(pdi - ndi) / s if s > 0 else 0.0
+        dx_hist.append(dx)
+        if len(dx_hist) == n:
+            out[i + 1] = float(np.mean(dx_hist))
+        elif len(dx_hist) > n:
+            out[i + 1] = (out[i] * (n - 1) + dx) / n
+    return out
+
+
+def gate(pos, ok):
+    """keep a trade (a run of one non-zero side) only if `ok` was true on its first bar."""
+    out = pos.copy(); keep = False
+    for t in range(len(pos)):
+        p = pos[t]
+        if not np.isfinite(p):
+            continue
+        prev = pos[t - 1] if t > 0 and np.isfinite(pos[t - 1]) else 0.0
+        if p != 0 and p != prev:
+            keep = bool(ok[t]) if np.isfinite(ok[t]) else False
+        if p != 0 and not keep:
+            out[t] = 0.0
+    return out
+
+
 def structure(h, l, c, n):
     """Leviathan market structure: direction of the last close-BOS, plus last confirmed swings."""
     T = len(c); sdir = np.full(T, np.nan); lh = np.full(T, np.nan); ll = np.full(T, np.nan)
@@ -142,6 +189,10 @@ def structure(h, l, c, n):
 
 
 def positions(kind, o, h, l, c):
+    if kind == "E2ADX":
+        with np.errstate(invalid="ignore"):
+            ok = (adx(h, l, c, 14) > 25).astype(float)
+        return gate(positions("E2", o, h, l, c), ok)
     sdir, lh, ll = structure(h, l, c, SWING)
     st = supertrend_dir(h, l, c)
     agree = np.where(np.isfinite(st) & np.isfinite(sdir), np.where(st == sdir, st, 0.0), np.nan)
@@ -228,6 +279,7 @@ def fake_world(real, seed):
 
 def run(bars, rg, prefix=""):
     report(f"{prefix}E2 engulfing or swing (PRIMARY)", *evaluate(bars, "E2", rg), primary=not prefix)
+    report(f"{prefix}E2 + ADX(14)>25 entry (PRIMARY B)", *evaluate(bars, "E2ADX", rg), primary=not prefix)
     report(f"{prefix}E0 ST/MS disagree", *evaluate(bars, "E0", rg), primary=False)
     report(f"{prefix}E3 3 ATR chandelier", *evaluate(bars, "E3", rg), primary=False)
 
