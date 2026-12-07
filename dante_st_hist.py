@@ -14,7 +14,11 @@ Rules identical to dante_st_system.py (nothing re-chosen), 4h entries only (the 
 PRE-REGISTERED VERDICT: monthly-clustered excess over random entries t > 2.0, excess positive in
 both halves (H1 Sep 2019 - Jun 2021, H2 Jul 2021 - Jan 2023), average R after fees > 0.
 
-USAGE  python3 dante_st_hist.py            (download + test)
+PRE-REGISTERED 12h CHECK (added 7 Dec, after the 4h pass, before any 12h 2019-23 result): same rules
+on 12h entries, same verdict bar (t > 2.0, both halves > 0, average R > 0).
+
+USAGE  python3 dante_st_hist.py            (download + test, 4h)
+       python3 dante_st_hist.py --tf 12h   (same, 12h entries)
        python3 dante_st_hist.py --null     (also random-walk prices with real volume)
        python3 dante_st_hist.py --selftest (offline, fake data only)
 """
@@ -26,7 +30,8 @@ BASE = "https://data.binance.vision/data/futures/um/monthly/klines"
 CACHE = os.path.expanduser("~/binance_hist")
 START, END = date(2019, 9, 1), date(2023, 1, 31)
 SPLIT = pd.Timestamp("2021-07-01")
-SIDE_FEE, TF = 0.00085, "4h"
+SIDE_FEE = 0.00085
+TF = "12h" if "--tf" in sys.argv and sys.argv[sys.argv.index("--tf") + 1] == "12h" else "4h"
 SYMBOLS = """BTC ETH BNB XRP ADA DOGE SOL DOT AVAX MATIC LINK LTC BCH TRX ETC XLM ATOM
 FIL UNI AAVE SUSHI EOS XTZ THETA VET ALGO NEAR FTM SAND MANA AXS LUNA FTT SRM CHZ ENJ
 ZEC DASH XMR COMP SNX 1INCH CRV GRT ICP EGLD KSM WAVES ONE ZIL NEO IOTA QTUM ONT BAT
@@ -309,8 +314,8 @@ def main():
     print(f"Downloading / loading {TF} Binance futures {START} -> {END} into {CACHE} ...", flush=True)
     bars = load()
     print(f"\n{len(bars)} coins loaded (dead coins included)\n")
-    print("== Dante Supertrend system, 4h entries, 2019-23 (never seen) ==")
-    df = report("4h full system", run(bars, bars, TF, rg))
+    print(f"== Dante Supertrend system, {TF} entries, 2019-23 (never seen) ==")
+    df = report(f"{TF} full system", run(bars, bars, TF, rg))
     if df is not None:
         g = df.groupby(df.ts.dt.year).r.agg(["count", "mean", lambda s: (s > 0).mean()])
         g.columns = ["n", "avgR", "win"]
@@ -319,7 +324,7 @@ def main():
         print("\n== null: random-walk prices, real volume ==")
         for seed in (1, 2):
             fk = fake_world(bars, seed)
-            report(f"fake{seed} 4h", run(fk, fk, TF, rg), tmin=99)
+            report(f"fake{seed} {TF}", run(fk, fk, TF, rg), tmin=99)
 
 
 if __name__ == "__main__":
