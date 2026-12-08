@@ -25,7 +25,7 @@ Each day, the governor's rules (prop/governor.py, prop/accounts.py, same numbers
              at half size until it is).
 Sanity row: a zero-edge strategy (returns with mean removed) -- should pass ~50% at high leverage.
 
-USAGE  python3 prop/sim_eval.py
+USAGE  python3 prop/sim_eval.py [results/eval_inputs_v2.csv]
 """
 import math, os, sys
 import numpy as np, pandas as pd
@@ -105,11 +105,12 @@ def simulate(u, target_vol, safe=True, edge="planning", rg=None):
 
 
 def main():
-    df = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                  "results/eval_inputs.csv"), index_col=0, parse_dates=True)
+    name = sys.argv[1] if len(sys.argv) > 1 else "results/eval_inputs.csv"
+    df = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), name),
+                     index_col=0, parse_dates=True)
     u = portfolio(df)
     sr = u.mean() / u.std() * math.sqrt(365)
-    print(f"portfolio (trend3 + carry + momentum + 12h sleeve, equal risk): backtest Sharpe {sr:.2f}, planning {sr/2:.2f}")
+    print(f"portfolio ({' + '.join(df.columns)}, equal risk): backtest Sharpe {sr:.2f}, planning {sr/2:.2f}")
     print(f"{N_PATHS} paths x up to {MAX_DAYS} days, Hyro 2-step phase 1 rules\n")
     hdr = f"{'run':<34}{'pass':>7}{'firm breach':>13}{'guard stop':>12}{'not done':>10}{'median days':>13}{'fastest 10%':>13}"
     print(hdr); print("-" * len(hdr))
