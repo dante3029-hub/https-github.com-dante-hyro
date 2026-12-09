@@ -105,12 +105,12 @@ def evaluate_eth(name, bars, split, rg):
                 print(f"     ETH.D {d:<6} ETH {e:<6} {m.sum():4d} days  next 5d {f.mean()*100:+.2f}  (all days {base*100:+.2f}, t {(f.mean()-base)/se:+.2f}){tag}")
     s = pnl(pos, basket, scale)
     v = pos.to_numpy()
-    c = pd.concat([pnl(pd.Series(np.roll(v, k), index=pos.index), basket, scale)
-                   for k in rg.integers(len(v) // 10, len(v) - len(v) // 10, 50)], axis=1).mean(axis=1).reindex(s.index)
+    dr = [pnl(pd.Series(np.roll(v, k), index=pos.index), basket, scale) for k in rg.integers(len(v) // 10, len(v) - len(v) // 10, 50)]
+    c = pd.concat(dr, axis=1).mean(axis=1).reindex(s.index); rand_sh = float(np.median([sharpe(dd) for dd in dr]))
     x = s - c; mo = x.groupby(x.index.to_period("M")).sum(); t = mo.mean() / (mo.std(ddof=1) / math.sqrt(len(mo)))
     h1, h2 = x[x.index < split].mean(), x[x.index >= split].mean()
     print(f"  2. Does it pay?  Sharpe {sharpe(s):+.2f} (halves {sharpe(s[s.index < split]):+.2f} / {sharpe(s[s.index >= split]):+.2f})"
-          f"  | same time long at random dates {sharpe(c):+.2f}  | always long alts {sharpe(basket):+.2f}")
+          f"  | same time long at random dates (typical) {rand_sh:+.2f}  | always long alts {sharpe(basket):+.2f}")
     print(f"     time long {(pos > 0).mean()*100:.0f}%;  excess t {t:+.2f} ({int((mo>0).sum())}/{len(mo)} months)  halves {'+' if h1>0 else '-'}/{'+' if h2>0 else '-'}")
     passed = sharpe(s) > 0 and t > 2.0 and h1 > 0 and h2 > 0
     print(f"  -> {'meets' if passed else 'FAILS'} the bar in this period")
@@ -147,11 +147,12 @@ def evaluate(name, bars, split, rg):
     for k in rg.integers(len(v) // 10, len(v) - len(v) // 10, 50):
         draws.append(pnl(pd.Series(np.roll(v, k), index=pos.index), basket, scale))
     c = pd.concat(draws, axis=1).mean(axis=1).reindex(s.index)
+    rand_sh = float(np.median([sharpe(dd) for dd in draws]))
     x = s - c; mo = x.groupby(x.index.to_period("M")).sum(); t = mo.mean() / (mo.std(ddof=1) / math.sqrt(len(mo)))
     h1, h2 = x[x.index < split].mean(), x[x.index >= split].mean()
     longalts = basket.reindex(s.index)
     print(f"  2. Does it pay?  strategy Sharpe {sharpe(s):+.2f} (halves {sharpe(s[s.index < split]):+.2f} / {sharpe(s[s.index >= split]):+.2f})"
-          f"  | same positions at random times {sharpe(c):+.2f}  | always long alts {sharpe(longalts):+.2f}")
+          f"  | same positions at random times (typical) {rand_sh:+.2f}  | always long alts {sharpe(longalts):+.2f}")
     print(f"     time long {(pos > 0).mean()*100:.0f}%, short {(pos < 0).mean()*100:.0f}%, flat {(pos == 0).mean()*100:.0f}%;"
           f"  excess t {t:+.2f} ({int((mo>0).sum())}/{len(mo)} months)  halves {'+' if h1>0 else '-'}/{'+' if h2>0 else '-'}")
     passed = sharpe(s) > 0 and t > 2.0 and h1 > 0 and h2 > 0
