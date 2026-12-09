@@ -23,6 +23,11 @@ Checks:
   2. Does it pay?          Sharpe after costs; control = the same position series circularly shifted (same time
                            long/short/flat, wrong timing, 50 draws); also "always long alts" for reference
 PRE-REGISTERED BAR (both periods): Sharpe > 0, excess over the shifted control with monthly t > 2.0, both halves > 0.
+PART B -- "ETH.D up and ETH up -> alts pump" (added 9 Dec, before any result):
+  ETH trend    ETH's 10-day log return, same band rule as BTC
+  ETH.D trend  proxy E = cumulative (ETH daily log return - equal-weight daily log return of every OTHER coin incl. BTC)
+  rule         ETH.D up AND ETH up -> LONG the alt basket WITHOUT BTC and ETH; otherwise flat
+  same checks and the same pass bar, judged separately (VERDICT B)
 PERIODS: 2019-09 -> 2023-01 (~58 coins incl. dead) and 2023-01 -> 2026-11 (25 liquid coins + BTC).
 USAGE  python3 dom_cycle_hist.py
 """
@@ -65,6 +70,51 @@ def build(bars):
     pos = pd.Series([POS.get((d, b), 0) if isinstance(d, str) and isinstance(b, str) else np.nan
                      for d, b in zip(s_dom, s_btc)], index=C.index)
     return pos, basket, s_dom, s_btc
+
+
+def build_eth(bars):
+    C = pd.DataFrame({k: v.close for k, v in bars.items()}).sort_index()
+    lr = np.log(C).diff()
+    if "ETH" not in lr or "BTC" not in lr:
+        raise RuntimeError("ETH or BTC missing")
+    others = lr.drop(columns=["ETH"]).mean(axis=1, skipna=True)
+    s_ethd, s_eth = state(lr["ETH"] - others), state(lr["ETH"])
+    alt_lr = lr.drop(columns=["BTC", "ETH"])
+    vol = alt_lr.rolling(30, min_periods=20).std().shift(1)
+    w = (1 / vol).where(alt_lr.notna()); w = w.div(w.sum(axis=1), axis=0)
+    raw = (w * alt_lr.fillna(0)).sum(axis=1)
+    scale = 0.15 / math.sqrt(365) / raw.rolling(60, min_periods=40).std().shift(1)
+    pos = pd.Series(np.where((s_ethd == "up") & (s_eth == "up"), 1.0, 0.0), index=C.index).where(s_ethd.notna() & s_eth.notna())
+    return pos, raw * scale, scale, s_ethd, s_eth
+
+
+def evaluate_eth(name, bars, split, rg):
+    pos, basket, scale, s_ethd, s_eth = build_eth(bars)
+    ok = pos.notna() & basket.notna()
+    pos, basket, scale = pos[ok], basket[ok], scale[ok]
+    fwd = basket[::-1].rolling(5).sum()[::-1].shift(-1); base = fwd.mean()
+    print(f"\n== PART B (ETH.D + ETH -> alts) {name} ==")
+    print("  1. alt basket (ex BTC, ETH) over the NEXT 5 days, by ETH state:")
+    for d in ("up", "down", "stable"):
+        for e in ("up", "down", "stable"):
+            m = (s_ethd.reindex(pos.index) == d) & (s_eth.reindex(pos.index) == e)
+            f = fwd[m].dropna()
+            if len(f) > 10:
+                se = f.std() / math.sqrt(len(f) / 5)
+                tag = "  <- the rule (long)" if (d, e) == ("up", "up") else ""
+                print(f"     ETH.D {d:<6} ETH {e:<6} {m.sum():4d} days  next 5d {f.mean()*100:+.2f}  (all days {base*100:+.2f}, t {(f.mean()-base)/se:+.2f}){tag}")
+    s = pnl(pos, basket, scale)
+    v = pos.to_numpy()
+    c = pd.concat([pnl(pd.Series(np.roll(v, k), index=pos.index), basket, scale)
+                   for k in rg.integers(len(v) // 10, len(v) - len(v) // 10, 50)], axis=1).mean(axis=1).reindex(s.index)
+    x = s - c; mo = x.groupby(x.index.to_period("M")).sum(); t = mo.mean() / (mo.std(ddof=1) / math.sqrt(len(mo)))
+    h1, h2 = x[x.index < split].mean(), x[x.index >= split].mean()
+    print(f"  2. Does it pay?  Sharpe {sharpe(s):+.2f} (halves {sharpe(s[s.index < split]):+.2f} / {sharpe(s[s.index >= split]):+.2f})"
+          f"  | same time long at random dates {sharpe(c):+.2f}  | always long alts {sharpe(basket):+.2f}")
+    print(f"     time long {(pos > 0).mean()*100:.0f}%;  excess t {t:+.2f} ({int((mo>0).sum())}/{len(mo)} months)  halves {'+' if h1>0 else '-'}/{'+' if h2>0 else '-'}")
+    passed = sharpe(s) > 0 and t > 2.0 and h1 > 0 and h2 > 0
+    print(f"  -> {'meets' if passed else 'FAILS'} the bar in this period")
+    return passed
 
 
 def pnl(pos, basket, scale):
@@ -111,14 +161,16 @@ def evaluate(name, bars, split, rg):
 
 def main():
     rg = np.random.default_rng(77)
-    res = []
+    res, res_b = [], []
     for name, start, end, syms, split in (("2019-23 (never seen)", date(2019, 9, 1), date(2023, 1, 31), H.SYMBOLS, pd.Timestamp("2021-07-01")),
                                           ("2023-26", date(2023, 1, 1), date(2026, 11, 30), RECENT, pd.Timestamp("2025-01-01"))):
         H.START, H.END, H.SYMBOLS, H.TF = start, end, syms, "1d"
         print(f"\nloading daily candles for {name} ...", flush=True)
         bars = H.load()
         res.append(evaluate(name, bars, split, rg))
-    print(f"\nVERDICT: {'PASS' if all(res) else 'REJECT'} (must meet the bar in both periods)")
+        res_b.append(evaluate_eth(name, bars, split, rg))
+    print(f"\nVERDICT A (BTC.D cheat sheet): {'PASS' if all(res) else 'REJECT'} (must meet the bar in both periods)")
+    print(f"VERDICT B (ETH.D + ETH up -> long alts): {'PASS' if all(res_b) else 'REJECT'} (must meet the bar in both periods)")
 
 
 if __name__ == "__main__":
