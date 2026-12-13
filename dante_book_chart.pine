@@ -1,0 +1,245 @@
+//@version=6
+// Dante Book — Chart: the four proven systems that live on one coin's chart, in one indicator.
+// Put it on a 4h chart (main) or a 12h chart (the 12h version of Dante's system, which also passed).
+// The three daily systems are read from the last COMPLETED daily candle (no repainting).
+//
+// DAILY SYSTEMS (decided once a day at 00:00 UTC from the completed daily candle; they are positions you hold,
+// re-weighted daily, not one-off trades)
+//  1. Trend 10/40         long if SMA10 > SMA40 of daily closes, short if below
+//  2. Supertrend+structure long if daily Supertrend(10,3) is up AND structure is bullish (last break was a
+//                          close above the last confirmed 3-bar swing high); short if both bearish; flat if they disagree
+//  3. Turtle S2           long on a close above the prior 55-day high, short below the prior 55-day low; exit on a close
+//                          beyond the prior 20-day low/high, or a close more than 2 x N (20-day ATR) against the entry
+//  Trend leg = average of 1-3 (the book runs them as ONE trend risk budget, split equally)
+// DANTE SYSTEM on the chart timeframe: 4h (main, passed both periods) or 12h (also passed, weaker evidence)
+//  BUY   Supertrend(10,3) flips up on a closed 4h candle + daily Supertrend(10,3) up + flip volume > 1.5x the
+//        20-candle average; enter next open. SELL = mirror.
+//  STOP  0.25 ATR(10) beyond the line, only tightens. TP1 50% at +1.5R then stop to break-even.
+//        Rest trails Supertrend(10,2). Exit at next open if the main Supertrend flips against.
+// Momentum and funding carry rank many coins against each other: use "Dante Book — Scanner" for those.
+indicator("Dante Book — Chart", shorttitle = "Dante Book", overlay = true, max_labels_count = 500)
+
+// ---------------------------------------------------------------- inputs
+atrLen    = input.int(10, "ATR length (4h system)")
+mult      = input.float(3.0, "Main Supertrend multiplier (4h)")
+trailMult = input.float(2.0, "Trail Supertrend multiplier (4h)")
+volLen    = input.int(20, "Volume average length")
+volX      = input.float(1.5, "Volume must be above x average")
+stopBuf   = input.float(0.25, "Stop buffer (x ATR beyond the line)")
+tp1R      = input.float(1.5, "TP1 at (R)")
+feePct    = input.float(0.085, "Fee + slippage per side (%)")
+showDailyChanges = input.bool(true, "Show BUY/SELL/EXIT for the daily systems")
+showSkip  = input.bool(true, "Show skipped 4h flips")
+
+// ---------------------------------------------------------------- daily systems (computed on the daily chart)
+f_daily() =>
+    // 1. trend 10/40
+    t1040 = math.sign(ta.sma(close, 10) - ta.sma(close, 40))
+    // 2. Supertrend 10/3 + market structure (3-bar swings, used only once confirmed)
+    [_, dd] = ta.supertrend(3.0, 10)
+    dStDir = dd < 0 ? 1.0 : -1.0
+    ph = ta.pivothigh(high, 3, 3)
+    pl = ta.pivotlow(low, 3, 3)
+    var float lastSH = na
+    var float lastSL = na
+    var float ms = na
+    if not na(lastSH) and close > lastSH
+        ms := 1.0
+    else if not na(lastSL) and close < lastSL
+        ms := -1.0
+    if not na(ph)
+        lastSH := ph
+    if not na(pl)
+        lastSL := pl
+    stS = na(ms) ? 0.0 : (dStDir == ms ? dStDir : 0.0)
+    // 3. Turtle System 2 (55/20, 2N stop)
+    hiE = ta.highest(high, 55)[1]
+    loE = ta.lowest(low, 55)[1]
+    hiX = ta.highest(high, 20)[1]
+    loX = ta.lowest(low, 20)[1]
+    nAtr = ta.sma(ta.tr(true), 20)
+    var float tpos = 0.0
+    var float ePx = na
+    var float eN = na
+    if not na(hiE) and not na(nAtr)
+        if tpos > 0 and (close < loX or close < ePx - 2 * eN)
+            tpos := 0.0
+        else if tpos < 0 and (close > hiX or close > ePx + 2 * eN)
+            tpos := 0.0
+        if tpos == 0
+            if close > hiE
+                tpos := 1.0
+                ePx := close
+                eN := nAtr
+            else if close < loE
+                tpos := -1.0
+                ePx := close
+                eN := nAtr
+    // [1] + lookahead_on = the last COMPLETED day, never the day in progress
+    [t1040[1], stS[1], tpos[1], dStDir[1]]
+
+[sysTrend, sysST, sysTurtle, dailyDir] = request.security(syminfo.tickerid, "D", f_daily(), lookahead = barmerge.lookahead_on)
+trendLeg = (nz(sysTrend) + nz(sysST) + nz(sysTurtle)) / 3.0
+
+f_word(x) => x > 0 ? "LONG" : x < 0 ? "SHORT" : "FLAT"
+f_col(x) => x > 0 ? color.lime : x < 0 ? color.red : color.gray
+
+// BUY / SELL / EXIT markers for the daily systems: they print on the first candle of the day after the daily close
+// that changed the system (that open is where you act)
+f_mark(sysNow, sysPrev, name) =>
+    if sysNow != sysPrev and not na(sysPrev) and not na(sysNow)
+        txt = sysNow > 0 ? "BUY\n" + name : sysNow < 0 ? "SELL\n" + name : "EXIT\n" + name
+        isLong = sysNow > 0 or (sysNow == 0 and sysPrev < 0)
+        label.new(bar_index, isLong ? low : high, txt,
+                  style = isLong ? label.style_label_up : label.style_label_down,
+                  color = sysNow > 0 ? color.new(color.green, 15) : sysNow < 0 ? color.new(color.red, 15) : color.new(color.gray, 15),
+                  textcolor = color.white, size = size.small)
+if showDailyChanges
+    f_mark(sysTrend, sysTrend[1], "Trend 10/40")
+    f_mark(sysST, sysST[1], "ST+structure")
+    f_mark(sysTurtle, sysTurtle[1], "Turtle S2")
+
+// ---------------------------------------------------------------- 4h system
+[st, dir]   = ta.supertrend(mult, atrLen)
+[st2, dir2] = ta.supertrend(trailMult, atrLen)
+a  = ta.atr(atrLen)
+up = dir < 0
+flipUp = up and not up[1]
+flipDn = not up and up[1]
+volOK   = volume > volX * ta.sma(volume, volLen)[1]
+buySig  = flipUp and dailyDir > 0 and volOK
+sellSig = flipDn and dailyDir < 0 and volOK
+
+var int    pos       = 0
+var float  entry     = na
+var float  stop      = na
+var float  tp1       = na
+var float  risk      = na
+var bool   tp1done   = false
+var int    pendEntry = 0
+var bool   pendExit  = false
+var string pendWhy   = ""
+var int    nT = 0
+var int    nW = 0
+var float  sumR = 0.0
+fee = feePct / 100.0
+
+if pendExit and pos != 0
+    px   = open
+    rest = pos * (px - entry) / risk
+    rTot = (tp1done ? 0.5 * tp1R + 0.5 * rest : rest) - 2 * fee * entry / risk
+    nT += 1
+    nW += rTot > 0 ? 1 : 0
+    sumR += rTot
+    label.new(bar_index, pos > 0 ? high : low, pendWhy + "\n" + str.tostring(rTot, "+0.00;-0.00") + "R",
+              style = pos > 0 ? label.style_label_down : label.style_label_up,
+              color = color.new(color.gray, 20), textcolor = color.white, size = size.small)
+    pos := 0
+    tp1done := false
+pendExit := false
+
+if pendEntry != 0 and pos == 0
+    e  = open
+    s0 = pendEntry > 0 ? st[1] - stopBuf * a[1] : st[1] + stopBuf * a[1]
+    r0 = pendEntry * (e - s0)
+    if r0 > 0
+        pos     := pendEntry
+        entry   := e
+        stop    := s0
+        risk    := r0
+        tp1     := e + pendEntry * tp1R * r0
+        tp1done := false
+pendEntry := 0
+
+if pos != 0
+    hitStop = pos > 0 ? low <= stop : high >= stop
+    if hitStop
+        px   = pos > 0 ? math.min(open, stop) : math.max(open, stop)
+        rest = pos * (px - entry) / risk
+        rTot = (tp1done ? 0.5 * tp1R + 0.5 * rest : rest) - 2 * fee * entry / risk
+        nT += 1
+        nW += rTot > 0 ? 1 : 0
+        sumR += rTot
+        label.new(bar_index, pos > 0 ? low : high, (tp1done ? "Stop (after TP1)" : "Stop") + "\n" + str.tostring(rTot, "+0.00;-0.00") + "R",
+                  style = pos > 0 ? label.style_label_up : label.style_label_down,
+                  color = color.new(color.orange, 10), textcolor = color.white, size = size.small)
+        pos := 0
+        tp1done := false
+    else if not tp1done and (pos > 0 ? high >= tp1 : low <= tp1)
+        tp1done := true
+        stop := pos > 0 ? math.max(stop, entry) : math.min(stop, entry)
+        label.new(bar_index, pos > 0 ? high : low, "TP1 50%",
+                  style = pos > 0 ? label.style_label_down : label.style_label_up,
+                  color = color.new(color.blue, 10), textcolor = color.white, size = size.tiny)
+
+if pos > 0
+    if not up
+        pendExit := true
+        pendWhy  := "Exit: ST flip"
+    else if tp1done and dir2 > 0
+        pendExit := true
+        pendWhy  := "Exit: trail"
+    else
+        stop := math.max(stop, st - stopBuf * a)
+else if pos < 0
+    if up
+        pendExit := true
+        pendWhy  := "Exit: ST flip"
+    else if tp1done and dir2 < 0
+        pendExit := true
+        pendWhy  := "Exit: trail"
+    else
+        stop := math.min(stop, st + stopBuf * a)
+
+if (pos == 0 or pendExit) and buySig
+    pendEntry := 1
+if (pos == 0 or pendExit) and sellSig
+    pendEntry := -1
+
+// ---------------------------------------------------------------- drawing
+plot(st, "Supertrend 10/3 (4h)", color = up ? color.teal : color.red, linewidth = 2, style = plot.style_linebr)
+plot(pos != 0 and tp1done ? st2 : na, "Trail 10/2", color = color.new(color.purple, 30), style = plot.style_linebr)
+plot(pos != 0 ? stop : na, "Stop", color = color.orange, style = plot.style_linebr)
+plot(pos != 0 and not tp1done ? tp1 : na, "TP1", color = color.blue, style = plot.style_linebr)
+plot(pos != 0 ? entry : na, "Entry", color = color.new(color.gray, 40), style = plot.style_linebr)
+bgcolor(trendLeg > 0.5 ? color.new(color.green, 92) : trendLeg < -0.5 ? color.new(color.red, 92) : na, title = "Trend leg background")
+
+tfName = timeframe.period == "240" ? "4h" : timeframe.period == "720" ? "12h" : timeframe.period + " (untested)"
+plotshape(buySig,  "BUY",  shape.labelup,   location.belowbar, color.green, text = "BUY\nDante", textcolor = color.white, size = size.small)
+plotshape(sellSig, "SELL", shape.labeldown, location.abovebar, color.red,   text = "SELL\nDante", textcolor = color.white, size = size.small)
+plotshape(showSkip and flipUp and not buySig,  "Skipped up flip",   shape.xcross, location.belowbar, color.new(color.gray, 40), size = size.tiny)
+plotshape(showSkip and flipDn and not sellSig, "Skipped down flip", shape.xcross, location.abovebar, color.new(color.gray, 40), size = size.tiny)
+
+alertcondition(buySig,  "Dante BUY",  "Dante BUY on {{ticker}} {{interval}} — enter at next open")
+alertcondition(sellSig, "Dante SELL", "Dante SELL on {{ticker}} {{interval}} — enter at next open")
+alertcondition(pendExit, "Dante EXIT", "Dante EXIT on {{ticker}} {{interval}} — close at next open")
+alertcondition(sysTrend > 0 and sysTrend[1] <= 0, "Trend 10/40 BUY", "Trend 10/40 BUY on {{ticker}}")
+alertcondition(sysTrend < 0 and sysTrend[1] >= 0, "Trend 10/40 SELL", "Trend 10/40 SELL on {{ticker}}")
+alertcondition(sysST > 0 and sysST[1] <= 0, "ST+structure BUY", "ST+structure BUY on {{ticker}}")
+alertcondition(sysST < 0 and sysST[1] >= 0, "ST+structure SELL", "ST+structure SELL on {{ticker}}")
+alertcondition(sysST == 0 and sysST[1] != 0, "ST+structure EXIT", "ST+structure EXIT (flat) on {{ticker}}")
+alertcondition(sysTurtle > 0 and sysTurtle[1] <= 0, "Turtle S2 BUY", "Turtle S2 BUY on {{ticker}}")
+alertcondition(sysTurtle < 0 and sysTurtle[1] >= 0, "Turtle S2 SELL", "Turtle S2 SELL on {{ticker}}")
+alertcondition(sysTurtle == 0 and sysTurtle[1] != 0, "Turtle S2 EXIT", "Turtle S2 EXIT (flat) on {{ticker}}")
+
+// ---------------------------------------------------------------- panel
+var table tb = table.new(position.top_right, 2, 9, bgcolor = color.new(color.black, 20), border_width = 1)
+if barstate.islast
+    table.cell(tb, 0, 0, "Dante Book", text_color = color.white)
+    table.cell(tb, 1, 0, syminfo.ticker, text_color = color.white)
+    table.cell(tb, 0, 1, "Trend 10/40 (D)", text_color = color.white)
+    table.cell(tb, 1, 1, f_word(sysTrend), text_color = f_col(sysTrend))
+    table.cell(tb, 0, 2, "ST + structure (D)", text_color = color.white)
+    table.cell(tb, 1, 2, f_word(sysST), text_color = f_col(sysST))
+    table.cell(tb, 0, 3, "Turtle S2 (D)", text_color = color.white)
+    table.cell(tb, 1, 3, f_word(sysTurtle), text_color = f_col(sysTurtle))
+    table.cell(tb, 0, 4, "Trend leg (avg)", text_color = color.white)
+    table.cell(tb, 1, 4, str.tostring(trendLeg, "+0.00;-0.00"), text_color = f_col(trendLeg))
+    table.cell(tb, 0, 5, "Dante " + tfName, text_color = color.white)
+    table.cell(tb, 1, 5, pos > 0 ? "LONG" : pos < 0 ? "SHORT" : "flat", text_color = pos > 0 ? color.lime : pos < 0 ? color.red : color.gray)
+    table.cell(tb, 0, 6, "Dante trades / win", text_color = color.white)
+    table.cell(tb, 1, 6, str.tostring(nT) + " / " + (nT > 0 ? str.tostring(100.0 * nW / nT, "0") + "%" : "-"), text_color = color.white)
+    table.cell(tb, 0, 7, "Dante avg per trade", text_color = color.white)
+    table.cell(tb, 1, 7, nT > 0 ? str.tostring(sumR / nT, "+0.00;-0.00") + "R" : "-", text_color = sumR >= 0 ? color.lime : color.red)
+    table.cell(tb, 0, 8, "Momentum / carry", text_color = color.white)
+    table.cell(tb, 1, 8, "see Scanner", text_color = color.gray)

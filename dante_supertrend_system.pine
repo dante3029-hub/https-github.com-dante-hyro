@@ -1,0 +1,167 @@
+//@version=6
+// Dante Supertrend System — the verified 4h system (passed 2019–23 and 2023–26 tests), as a TradingView indicator.
+// Use it on a 4h chart (the 12h version also passed, but weaker). Signals confirm on the candle CLOSE;
+// the trade is entered at the NEXT candle's open, exactly like the backtest.
+//
+// RULES (same as the tested system — don't change them without retesting)
+//  BUY   Supertrend(10,3) flips up on a closed candle
+//        + daily Supertrend(10,3) of the last completed day is up
+//        + flip candle volume > 1.5x the average of the 20 candles before it
+//  SELL  mirror of BUY
+//  STOP  0.25 x ATR(10) beyond the Supertrend line; follows the line, only ever tightens
+//  TP1   take 50% at +1.5R (R = entry minus stop), then stop to break-even
+//  REST  trail with Supertrend(10,2): exit at next open when it flips against
+//  ALWAYS exit at next open if the main Supertrend flips against the trade
+indicator("Dante Supertrend System", shorttitle = "Dante ST", overlay = true, max_labels_count = 500)
+
+// ---------------------------------------------------------------- inputs
+atrLen    = input.int(10, "ATR length")
+mult      = input.float(3.0, "Main Supertrend multiplier")
+trailMult = input.float(2.0, "Trail Supertrend multiplier")
+dailyTf   = input.timeframe("D", "Higher timeframe filter")
+volLen    = input.int(20, "Volume average length")
+volX      = input.float(1.5, "Volume must be above x average")
+stopBuf   = input.float(0.25, "Stop buffer (x ATR beyond the line)")
+tp1R      = input.float(1.5, "TP1 at (R)")
+feePct    = input.float(0.085, "Fee + slippage per side (%)")
+showSkip  = input.bool(true, "Show skipped flips (filter failed)")
+showStats = input.bool(true, "Show scorecard")
+
+// ---------------------------------------------------------------- indicators
+[st, dir]   = ta.supertrend(mult, atrLen)       // dir < 0 = uptrend
+[st2, dir2] = ta.supertrend(trailMult, atrLen)
+a  = ta.atr(atrLen)
+up = dir < 0
+flipUp = up and not up[1]
+flipDn = not up and up[1]
+
+// daily Supertrend of the last COMPLETED day (no repainting)
+dDir    = request.security(syminfo.tickerid, dailyTf, dir[1], lookahead = barmerge.lookahead_on)
+dailyUp = dDir < 0
+dailyDn = dDir > 0
+
+volOK   = volume > volX * ta.sma(volume, volLen)[1]
+buySig  = flipUp and dailyUp and volOK
+sellSig = flipDn and dailyDn and volOK
+
+// ---------------------------------------------------------------- trade state
+var int    pos       = 0      // 1 long, -1 short, 0 flat
+var float  entry     = na
+var float  stop      = na
+var float  tp1       = na
+var float  risk      = na
+var bool   tp1done   = false
+var int    pendEntry = 0
+var bool   pendExit  = false
+var string pendWhy   = ""
+var int    nT = 0
+var int    nW = 0
+var float  sumR = 0.0
+fee = feePct / 100.0
+
+// 1) exit at this open (main flip or trail flip on the last close)
+if pendExit and pos != 0
+    px   = open
+    rest = pos * (px - entry) / risk
+    rTot = (tp1done ? 0.5 * tp1R + 0.5 * rest : rest) - 2 * fee * entry / risk
+    nT += 1
+    nW += rTot > 0 ? 1 : 0
+    sumR += rTot
+    label.new(bar_index, pos > 0 ? high : low, pendWhy + "\n" + str.tostring(rTot, "+0.00;-0.00") + "R",
+              style = pos > 0 ? label.style_label_down : label.style_label_up,
+              color = color.new(color.gray, 20), textcolor = color.white, size = size.small)
+    pos := 0
+    tp1done := false
+pendExit := false
+
+// 2) enter at this open (signal on the last close)
+if pendEntry != 0 and pos == 0
+    e  = open
+    s0 = pendEntry > 0 ? st[1] - stopBuf * a[1] : st[1] + stopBuf * a[1]
+    r0 = pendEntry * (e - s0)
+    if r0 > 0
+        pos     := pendEntry
+        entry   := e
+        stop    := s0
+        risk    := r0
+        tp1     := e + pendEntry * tp1R * r0
+        tp1done := false
+pendEntry := 0
+
+// 3) stop and TP1 inside this candle (stop checked first, like the backtest)
+if pos != 0
+    hitStop = pos > 0 ? low <= stop : high >= stop
+    if hitStop
+        px   = pos > 0 ? math.min(open, stop) : math.max(open, stop)
+        rest = pos * (px - entry) / risk
+        rTot = (tp1done ? 0.5 * tp1R + 0.5 * rest : rest) - 2 * fee * entry / risk
+        nT += 1
+        nW += rTot > 0 ? 1 : 0
+        sumR += rTot
+        label.new(bar_index, pos > 0 ? low : high, (tp1done ? "Stop (after TP1)" : "Stop") + "\n" + str.tostring(rTot, "+0.00;-0.00") + "R",
+                  style = pos > 0 ? label.style_label_up : label.style_label_down,
+                  color = color.new(color.orange, 10), textcolor = color.white, size = size.small)
+        pos := 0
+        tp1done := false
+    else if not tp1done and (pos > 0 ? high >= tp1 : low <= tp1)
+        tp1done := true
+        stop := pos > 0 ? math.max(stop, entry) : math.min(stop, entry)
+        label.new(bar_index, pos > 0 ? high : low, "TP1 50%",
+                  style = pos > 0 ? label.style_label_down : label.style_label_up,
+                  color = color.new(color.blue, 10), textcolor = color.white, size = size.tiny)
+
+// 4) at the close: exits for next open, trail the stop, new signals
+if pos > 0
+    if not up
+        pendExit := true
+        pendWhy  := "Exit: ST flip"
+    else if tp1done and dir2 > 0
+        pendExit := true
+        pendWhy  := "Exit: trail"
+    else
+        stop := math.max(stop, st - stopBuf * a)
+else if pos < 0
+    if up
+        pendExit := true
+        pendWhy  := "Exit: ST flip"
+    else if tp1done and dir2 < 0
+        pendExit := true
+        pendWhy  := "Exit: trail"
+    else
+        stop := math.min(stop, st + stopBuf * a)
+
+if (pos == 0 or pendExit) and buySig
+    pendEntry := 1
+if (pos == 0 or pendExit) and sellSig
+    pendEntry := -1
+
+// ---------------------------------------------------------------- drawing
+plot(st, "Supertrend 10/3", color = up ? color.teal : color.red, linewidth = 2, style = plot.style_linebr)
+plot(pos != 0 and tp1done ? st2 : na, "Trail 10/2", color = color.new(color.purple, 30), style = plot.style_linebr)
+plot(pos != 0 ? stop : na, "Stop", color = color.orange, style = plot.style_linebr)
+plot(pos != 0 and not tp1done ? tp1 : na, "TP1", color = color.blue, style = plot.style_linebr)
+plot(pos != 0 ? entry : na, "Entry", color = color.new(color.gray, 40), style = plot.style_linebr)
+
+plotshape(buySig,  "BUY",  shape.labelup,   location.belowbar, color.green, text = "BUY",  textcolor = color.white, size = size.small)
+plotshape(sellSig, "SELL", shape.labeldown, location.abovebar, color.red,   text = "SELL", textcolor = color.white, size = size.small)
+plotshape(showSkip and flipUp and not buySig,  "Skipped up flip",   shape.xcross, location.belowbar, color.new(color.gray, 40), size = size.tiny)
+plotshape(showSkip and flipDn and not sellSig, "Skipped down flip", shape.xcross, location.abovebar, color.new(color.gray, 40), size = size.tiny)
+
+// ---------------------------------------------------------------- alerts (set to "Once per bar close")
+alertcondition(buySig,  "BUY signal",  "Dante ST BUY on {{ticker}} {{interval}} — enter at next open")
+alertcondition(sellSig, "SELL signal", "Dante ST SELL on {{ticker}} {{interval}} — enter at next open")
+alertcondition(pendExit, "EXIT signal", "Dante ST EXIT on {{ticker}} {{interval}} — close at next open")
+
+// ---------------------------------------------------------------- scorecard (this chart's history, after fees)
+var table tb = table.new(position.top_right, 2, 5, bgcolor = color.new(color.black, 20), border_width = 1)
+if showStats and barstate.islast
+    table.cell(tb, 0, 0, "Dante ST", text_color = color.white)
+    table.cell(tb, 1, 0, timeframe.period, text_color = color.white)
+    table.cell(tb, 0, 1, "Trades", text_color = color.white)
+    table.cell(tb, 1, 1, str.tostring(nT), text_color = color.white)
+    table.cell(tb, 0, 2, "Win rate", text_color = color.white)
+    table.cell(tb, 1, 2, nT > 0 ? str.tostring(100.0 * nW / nT, "0") + "%" : "-", text_color = color.white)
+    table.cell(tb, 0, 3, "Avg per trade", text_color = color.white)
+    table.cell(tb, 1, 3, nT > 0 ? str.tostring(sumR / nT, "+0.00;-0.00") + "R" : "-", text_color = sumR >= 0 ? color.lime : color.red)
+    table.cell(tb, 0, 4, "Position", text_color = color.white)
+    table.cell(tb, 1, 4, pos > 0 ? "LONG" : pos < 0 ? "SHORT" : "flat", text_color = pos > 0 ? color.lime : pos < 0 ? color.red : color.gray)
