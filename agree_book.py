@@ -82,7 +82,7 @@ def load():
                     print(f"  bad file {p}: {e}", flush=True)
             if parts:
                 d = pd.concat(parts).astype(float)
-                d.index = pd.to_datetime(d.t.astype("int64"), unit="ms").normalize()
+                d.index = pd.DatetimeIndex(pd.to_datetime(d.t.astype("int64"), unit="ms")).normalize()
                 out[s] = d[["high", "low", "close"]]
             print(f"  {n+1}/{len(SYMBOLS)} {s}", flush=True)
     else:
