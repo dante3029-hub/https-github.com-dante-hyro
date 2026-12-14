@@ -186,9 +186,12 @@ def dante_daily(idx):
             if j1 >= len(d):
                 continue
             w = row.side * 0.005 / row.pct
-            pos[j1:min(j2, len(d) - 1) + 1] += w
-            fee[j1] += abs(w) * FEE
-            fee[min(j2, len(d) - 1)] += abs(w) * FEE
+            j2 = min(j2, len(d) - 1)
+            pos[j1:j2 + 1] += w
+            # FIX (sanity check failed on first run): mark to market misses the stop bar's loss and the exit gap.
+            # Book the difference on the exit bar so every trade adds up to exactly its backtest result (0.5% x R).
+            mtm = (w * R4[j1:j2 + 1]).sum()
+            fee[min(busy, len(d) - 1)] -= 0.005 * row.r - mtm
         out.append(pd.Series(pos * R4 - fee, index=d.index))
     p = pd.concat(out, axis=1).sum(axis=1).resample("1D").sum()
     chk = (tr.r * 0.005).sum()
@@ -368,6 +371,16 @@ def main():
     print(f"S4 funding crowding: {n_sig} signal days; circular-shift p = {p4_pval:.3f}")
     print(f"S5 chop MR: {len(T5)} trades, win {(T5.ret>0).mean()*100:.0f}%, avg {T5.ret.mean()*100:+.2f}%, "
           f"vs twins {T5.ex.mean()*100:+.2f}%, longs {T5[T5.side>0].ret.mean()*100:+.2f}% shorts {T5[T5.side<0].ret.mean()*100:+.2f}%")
+    # ---------------- NOT pre-registered, information only: how S1 sits next to the momentum leg
+    s1 = res["S1 residual momentum"].reindex(Z_.index).fillna(0.0); s1z = s1 / s1.std()
+    rep = pd.concat([Z_.drop(columns="momentum"), s1z.rename("s1")], axis=1).mean(axis=1)
+    spl = pd.concat([Z_.drop(columns="momentum"), ((Z_["momentum"] + s1z) / 2).rename("mom_split")], axis=1)
+    spl = spl / spl.std(); spl = spl.mean(axis=1)
+    print("\nINFO (not pre-registered): S1 next to the momentum leg")
+    for nm, x in [("book as is", book), ("S1 REPLACES momentum", rep), ("momentum budget split 50/50 with S1", spl)]:
+        print(f"   {nm:<38} Sharpe {sh(x):.2f}  halves {halves(x)[0]:.2f} / {halves(x)[1]:.2f}")
+    print(f"   S1 vs market: corr {s1.corr(M.reindex(s1.index)):.2f}; S1 vs momentum by half: "
+          f"{s1[s1.index<SPLIT].corr(Z_.momentum[Z_.index<SPLIT]):.2f} / {s1[s1.index>=SPLIT].corr(Z_.momentum[Z_.index>=SPLIT]):.2f}")
     pd.DataFrame({**out, "book": book}).to_csv("side_hunt_pnl.csv")
 
 
