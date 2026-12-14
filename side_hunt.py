@@ -23,7 +23,8 @@ S2 BETTING AGAINST BETA (beta-neutral). Shrunk beta bs = 0.6*beta + 0.4 (floor 0
    0.5 per slice; beta-hedged daily.
 S3 NEW-LISTING SHORT. Coins whose data starts after 2023-03-01 (listed during the sample): short 0.1 of equity
    from day 3 to day 62 after the first data day. Control: the same window shorted on 20 random established
-   coins (>= 120 days of history). Scored on the EXCESS over the control (new listings vs established coins).
+   coins (>= 120 days of history, or already trading when the data starts: FIX before any result, the first
+   run crashed because early listings had no coin with 120 days of data). Scored on the EXCESS over the control (new listings vs established coins).
 S4 FUNDING CROWDING (market timing). F = median over coins of the 3-day average daily funding; z = (F - 180-day
    mean) / 180-day std (min 90 days). z > +1.5 -> short the equal-weight basket of the funding coins; z < -1.5 ->
    long; each day's signal held 7 days (staggered). Control: 200 circular shifts of the signal (>= 30 days).
@@ -233,7 +234,9 @@ def main():
         if a > idx[-1]:
             continue
         w3.loc[a:b, coin] -= 0.1
-        elig = [c for c in C.columns if first[c] <= a - pd.Timedelta(days=120) and a in idx and pd.notna(C.at[a, c])]
+        # established = already trading when the data starts (listed before the sample) or >= 120 days of history
+        elig = [c for c in C.columns if (first[c] <= pd.Timestamp("2023-03-01") or first[c] <= a - pd.Timedelta(days=120))
+                and c != coin and a in idx and pd.notna(C.at[a, c])]
         pick = rg.choice(elig, size=min(20, len(elig)), replace=False)
         wc.loc[a:b, list(pick)] -= 0.1 / len(pick)
         bb = min(b, idx[-1])
