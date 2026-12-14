@@ -63,7 +63,8 @@ log = logging.getLogger("dante_notify")
 
 # ============================================================================ config
 def load_env() -> None:
-    """Read KEY=VALUE lines from .env next to the script (does not override real environment variables)."""
+    """Read KEY=VALUE lines from .env next to the script. The .env file WINS over environment variables, so an
+    old DISCORD_WEBHOOK_URL exported for another bot on the same server can't be picked up by mistake."""
     p = HERE / ".env"
     if not p.exists():
         return
@@ -73,7 +74,7 @@ def load_env() -> None:
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+            os.environ[k.strip()] = v.strip().strip('"').strip("'")
     except OSError as e:
         log.error("could not read .env: %s", e)
 
@@ -449,7 +450,7 @@ def main() -> int:
     dry = "--dry-run" in args; force = "--force" in args
     local = Path(args[args.index("--local") + 1]) if "--local" in args else None
     load_env()
-    url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    url = (os.environ.get("DANTE_WEBHOOK_URL") or os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
     if not dry and not (url.startswith("https://discord.com/api/webhooks/") or url.startswith("https://discordapp.com/api/webhooks/")):
         log.error("DISCORD_WEBHOOK_URL missing or not a Discord webhook (set it in .env). Use --dry-run to test.")
         return 2
