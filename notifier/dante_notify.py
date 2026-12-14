@@ -109,8 +109,33 @@ INTERVAL = {"4h": "240", "12h": "720", "1D": "D"}
 TF_DELTA = {"4h": pd.Timedelta("4h"), "8h": pd.Timedelta("8h"), "12h": pd.Timedelta("12h"), "1D": pd.Timedelta("1D")}
 
 
+RATE_LIMIT_CODES = {10006, 10018}       # Bybit "too many visits" / IP rate limit
+MIN_GAP = 0.25                          # seconds between Bybit requests (~4/s): leaves room for the trading bot
+_last_call = [0.0]
+
+
+def bybit_get(path: str, tries: int = 6) -> dict | None:
+    """Bybit public GET, throttled, retrying rate-limit answers with growing waits. None if it keeps failing."""
+    for k in range(tries):
+        wait = MIN_GAP - (time.monotonic() - _last_call[0])
+        if wait > 0:
+            time.sleep(wait)
+        _last_call[0] = time.monotonic()
+        js = http_json(f"{BYBIT}{path}")
+        if js is None:
+            return None
+        if js.get("retCode") in RATE_LIMIT_CODES:
+            pause = 3.0 * (k + 1)
+            log.info("Bybit rate limit, pausing %.0fs (try %d)", pause, k + 1)
+            time.sleep(pause)
+            continue
+        return js
+    log.warning("Bybit still rate-limiting after %d tries: %s", tries, path.split("?")[0])
+    return None
+
+
 def bybit_universe(top_n: int) -> list[str]:
-    js = http_json(f"{BYBIT}/v5/market/tickers?category=linear")
+    js = bybit_get("/v5/market/tickers?category=linear")
     if not js or js.get("retCode") != 0:
         raise RuntimeError(f"Bybit tickers failed: {js and js.get('retMsg')}")
     rows = []
@@ -131,7 +156,7 @@ def bybit_universe(top_n: int) -> list[str]:
 
 def bybit_klines(symbol: str, tf: str, now: pd.Timestamp) -> pd.DataFrame | None:
     """Closed candles only, oldest first, columns open/high/low/close/volume, index = candle open time (UTC)."""
-    js = http_json(f"{BYBIT}/v5/market/kline?category=linear&symbol={symbol}&interval={INTERVAL[tf]}&limit=1000")
+    js = bybit_get(f"/v5/market/kline?category=linear&symbol={symbol}&interval={INTERVAL[tf]}&limit=1000")
     if not js or js.get("retCode") != 0:
         log.warning("klines failed for %s %s: %s", symbol, tf, js and js.get("retMsg"))
         return None
@@ -482,8 +507,6 @@ def main() -> int:
             new_idx = [k for k in range(len(d)) if (done is None or d.index[k] > done)] if not force else [len(d) - 1]
             for k in new_idx[-6:]:
                 trade_lines[tf] += dante_lines(sym, tf, ev, k, risk[tf])
-        if not local:
-            time.sleep(0.05)                        # gentle on Bybit's rate limit
     if len(daily_by) < max(5, len(syms) // 2):
         msg = f"⚠️ Dante notifier: data failed for {fails} of {len(syms)} coins, alerts skipped this run."
         log.error(msg); send(msg); return 1
