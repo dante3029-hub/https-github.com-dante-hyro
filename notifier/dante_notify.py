@@ -3,11 +3,10 @@
 dante_notify.py — Discord alerts for the Dante Book (Dec 2026).
 
 WHAT IT SENDS (only what passed testing, with the tested rules)
-  Every 4h close  Dante system on 4h, 8h (at 00/08/16 UTC) and 12h (at 00/12 UTC):
-                  NEW BUY / SELL (enter at the next open, with stop and position size), EXIT (Supertrend flipped:
-                  close at the next open), STOPPED, and on 12h TP1 (half off, stop to break-even).
-                  4h and 8h use the new exit (no take-profit, exit on the Supertrend flip); 12h uses the original
-                  (50% off at 1.5R, then trail Supertrend(10,2)).
+  Every 4h close  Dante system on 4h and 8h (8h closes at 00/08/16 UTC): BUY / SELL (enter at the next open,
+                  with stop and position size), EXIT (Supertrend flipped: close at the next open), STOPPED.
+                  Both use the verified exit (no take-profit, exit on the Supertrend flip).
+                  Optional 12h (TIMEFRAMES=4h,8h,12h): it uses the original exit, so it also sends TP1 (half off).
   Daily (00 UTC)  Trend 10/40, Supertrend+structure and Turtle S2 changes per coin (BUY / SELL / EXIT),
                   and the "everything agrees" list: momentum top 6 (21-day) + trend leg long. ★ = all 3 long.
                   The daily message is always sent, so you know the notifier is alive.
@@ -29,7 +28,7 @@ SETUP (server)
   crontab -e   ->   2 */4 * * * cd $HOME/dante_notify && /usr/bin/python3 dante_notify.py >> cron.log 2>&1
 OPTIONS  --dry-run  --test-webhook  --force (resend the latest candle)
          --local DIR --now "2026-09-20 08:00" (testing on taker_data 1h CSVs)
-ENV      TOP_N=60  RISK_4H=0.5  RISK_8H=0.35  RISK_12H=0.25 (risk per trade, % of account)  COINS=ETH,SOL,... (override)
+ENV      TIMEFRAMES=4h,8h  TOP_N=60  RISK_4H=0.5  RISK_8H=0.35  RISK_12H=0.25 (risk per trade, % of account)  COINS=ETH,SOL,... (override)
 """
 from __future__ import annotations
 
@@ -446,18 +445,19 @@ def main() -> int:
     fetch = (lambda s, tf: local_klines(local, s, tf, now)) if local else (lambda s, tf: bybit_klines(s, tf, now))
 
     state = load_state(); first_run = not state or state.get("_reset")
-    trade_lines = {"4h": [], "8h": [], "12h": []}; latest = {}
+    tfs = [t.strip() for t in os.environ.get("TIMEFRAMES", "4h,8h").split(",") if t.strip() in ("4h", "8h", "12h")] or ["4h", "8h"]
+    trade_lines = {tf: [] for tf in tfs}; latest = {}
     open_now = {tf: [0, 0] for tf in trade_lines}          # [longs, shorts] open after the latest candle
     daily_by = {}; fails = 0
     for n_s, sym in enumerate(syms):
         try:
-            daily = fetch(sym, "1D"); d4 = fetch(sym, "4h"); d12 = fetch(sym, "12h")
+            daily = fetch(sym, "1D"); d4 = fetch(sym, "4h"); d12 = fetch(sym, "12h") if "12h" in tfs else None
         except Exception as e:                     # one bad coin must not stop the rest
             log.warning("%s: fetch error %s", sym, e); fails += 1; continue
         if daily is None or d4 is None:
             fails += 1; continue
         daily_by[sym] = daily
-        frames = {"4h": d4, "8h": make_8h(d4), "12h": d12}
+        frames = {tf: f for tf, f in (("4h", d4), ("8h", make_8h(d4)), ("12h", d12)) if tf in tfs}
         for tf, d in frames.items():
             if d is None or len(d) < 60:
                 continue
@@ -489,12 +489,10 @@ def main() -> int:
         log.error(msg); send(msg); return 1
 
     # ---------------- trade alerts
-    for tf in ("4h", "8h", "12h"):
+    for tf in tfs:
         if trade_lines[tf]:
             ts = latest.get(tf); when = (ts + TF_DELTA[tf]).strftime("%d %b %H:%M UTC") if ts is not None else ""
-            lines = trade_lines[tf] + [f"_Open after this candle ({tf}): {open_now[tf][0]} long / {open_now[tf][1]} short "
-                                       f"(new signals included). Backtest-best cap: max 4 long / 4 short per timeframe._"]
-            for m in chunks(lines, f"🔔 **Dante {tf}** — candle closed {when}"):
+            for m in chunks(trade_lines[tf], f"🔔 **Dante {tf}** — candle closed {when}"):
                 send(m)
 
     # ---------------- daily summary (once per new daily candle)
