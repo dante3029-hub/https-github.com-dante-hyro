@@ -7,6 +7,9 @@
 //            so a coin's weight = (days in the last 7 it was a top-6 pick − days it was a bottom-6 pick) / 7.
 //  CARRY     rank coins by their 7-day average funding rate; long the 5 with the LOWEST funding, short the 5
 //            with the HIGHEST. Same 7-day hold, 7 daily slices.
+// ✓ / ★ next to a coin = momentum long pick AND trend leg long ("everything agrees"; ★ = all 3 trend systems long).
+// ALERT: create ONE alert on this indicator (Momentum copy) -> Condition "Any alert() function call" -> once a day it
+// sends the coins that newly agree, so you don't have to check 30 coins by hand.
 // Signal today: BUY = became a long pick today, SELL = became a short pick today (each daily pick is held 7 days);
 // "long pick"/"short pick" = still picked, no new action. Picks change at the daily close (00:00 UTC).
 // Universe: the coin list below (default 30 liquid Binance perps). The tests ranked a wider universe, so expect
@@ -18,24 +21,80 @@ mode   = input.string("Momentum", "Mode", options = ["Momentum", "Carry"])
 listIn = input.text_area("BINANCE:ETHUSDT.P,BINANCE:SOLUSDT.P,BINANCE:XRPUSDT.P,BINANCE:DOGEUSDT.P,BINANCE:BNBUSDT.P,BINANCE:ADAUSDT.P,BINANCE:AVAXUSDT.P,BINANCE:LINKUSDT.P,BINANCE:LTCUSDT.P,BINANCE:DOTUSDT.P,BINANCE:NEARUSDT.P,BINANCE:SUIUSDT.P,BINANCE:1000PEPEUSDT.P,BINANCE:WIFUSDT.P,BINANCE:TRXUSDT.P,BINANCE:BCHUSDT.P,BINANCE:UNIUSDT.P,BINANCE:AAVEUSDT.P,BINANCE:APTUSDT.P,BINANCE:ARBUSDT.P,BINANCE:OPUSDT.P,BINANCE:INJUSDT.P,BINANCE:TIAUSDT.P,BINANCE:SEIUSDT.P,BINANCE:FILUSDT.P,BINANCE:ATOMUSDT.P,BINANCE:ETCUSDT.P,BINANCE:ENAUSDT.P,BINANCE:WLDUSDT.P,BINANCE:BTCUSDT.P", "Coins (comma separated, max 30)")
 frSuffix = input.string("_FR", "Funding-rate ticker suffix (Carry mode)")
 nPick  = input.int(0, "Picks per side (0 = tested rule: 6 momentum, 5 carry)")
+onlyActive = input.bool(true, "Only show coins with a position or signal (phone friendly)")
+maxRows = input.int(14, "Max rows", minval = 3, maxval = 30)
+showVal = input.bool(false, "Show 21d return / funding column")
+alertShorts = input.bool(false, "Alert also for SHORT agreement (no proven edge)")
+tblPos  = input.string("Bottom left", "Table position", options = ["Top right", "Top left", "Bottom right", "Bottom left"])
+txtSize = input.string("Small", "Table size", options = ["Tiny", "Small", "Medium"])
 
 syms = str.split(str.replace_all(listIn, " ", ""), ",")
 n    = math.min(array.size(syms), 30)
 k    = nPick > 0 ? nPick : (mode == "Momentum" ? 6 : 5)
 
 // score per coin for each of the last 7 completed days: lag 0 = yesterday's close ... lag 6
+// trend systems per coin, same rules as "Dante Book — Chart": trend 10/40, ST(10,3)+structure, Turtle S2
+f_trend() =>
+    t1040 = math.sign(ta.sma(close, 10) - ta.sma(close, 40))
+    [_, dd] = ta.supertrend(3.0, 10)
+    dStDir = dd < 0 ? 1.0 : -1.0
+    ph = ta.pivothigh(high, 3, 3)
+    pl = ta.pivotlow(low, 3, 3)
+    var float lastSH = na
+    var float lastSL = na
+    var float ms = na
+    if not na(lastSH) and close > lastSH
+        ms := 1.0
+    else if not na(lastSL) and close < lastSL
+        ms := -1.0
+    if not na(ph)
+        lastSH := ph
+    if not na(pl)
+        lastSL := pl
+    stS = na(ms) ? 0.0 : (dStDir == ms ? dStDir : 0.0)
+    hiE = ta.highest(high, 55)[1]
+    loE = ta.lowest(low, 55)[1]
+    hiX = ta.highest(high, 20)[1]
+    loX = ta.lowest(low, 20)[1]
+    nAtr = ta.sma(ta.tr(true), 20)
+    var float tpos = 0.0
+    var float ePx = na
+    var float eN = na
+    if not na(hiE) and not na(nAtr)
+        if tpos > 0 and (close < loX or close < ePx - 2 * eN)
+            tpos := 0.0
+        else if tpos < 0 and (close > hiX or close > ePx + 2 * eN)
+            tpos := 0.0
+        if tpos == 0
+            if close > hiE
+                tpos := 1.0
+                ePx := close
+                eN := nAtr
+            else if close < loE
+                tpos := -1.0
+                ePx := close
+                eN := nAtr
+    legv = (nz(t1040) + nz(stS) + nz(tpos)) / 3.0
+    all3 = t1040 == 1 and stS == 1 and tpos == 1 ? 1.0 : t1040 == -1 and stS == -1 and tpos == -1 ? -1.0 : 0.0
+    [legv, all3]
+
 f_mom() =>
     r = close / close[21] - 1
-    [r[1], r[2], r[3], r[4], r[5], r[6], r[7]]
+    [legv, all3] = f_trend()
+    [r[1], r[2], r[3], r[4], r[5], r[6], r[7], legv[1], legv[2], all3[1]]
 f_fund() =>
     f = ta.sma(close, 7)
     [f[1], f[2], f[3], f[4], f[5], f[6], f[7]]
 
 scores = matrix.new<float>(30, 7, na)
+leg0 = array.new<float>(30, na)     // trend leg, last completed day
+leg1 = array.new<float>(30, na)     // trend leg, the day before
+all0 = array.new<float>(30, na)     // +1 all three trend systems long, -1 all short
 for i = 0 to n - 1
     s = array.get(syms, i)
     if mode == "Momentum"
-        [v0, v1, v2, v3, v4, v5, v6] = request.security(s, "D", f_mom(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+        [v0, v1, v2, v3, v4, v5, v6, g0, g1, a0] = request.security(s, "D", f_mom(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+        array.set(leg0, i, g0), array.set(leg1, i, g1), array.set(all0, i, a0)
         matrix.set(scores, i, 0, v0), matrix.set(scores, i, 1, v1), matrix.set(scores, i, 2, v2), matrix.set(scores, i, 3, v3)
         matrix.set(scores, i, 4, v4), matrix.set(scores, i, 5, v5), matrix.set(scores, i, 6, v6)
     else
@@ -69,27 +128,58 @@ for lag = 0 to 6
             if lag == 1
                 array.set(yday, i, sideNow)
 
+// ---------------------------------------------------------------- "everything agrees" alert (Momentum mode)
+// AGREE LONG = coin is a momentum long pick today AND the trend leg is long (average of the 3 trend systems > 0):
+// the version that passed on 2019-23 (agree_book.py). ★ = all three trend systems long (stronger, not yet proven).
+newList = ""
+stillList = ""
+shortList = ""
+if mode == "Momentum"
+    for i = 0 to n - 1
+        nm = str.replace_all(str.replace_all(array.get(syms, i), "BINANCE:", ""), "USDT.P", "")
+        star = array.get(all0, i) == 1 ? "★" : ""
+        agreeNow  = array.get(today, i) > 0 and nz(array.get(leg0, i)) > 0
+        agreePrev = array.get(yday, i) > 0 and nz(array.get(leg1, i)) > 0
+        if agreeNow and not agreePrev
+            newList := newList + (newList == "" ? "" : ", ") + nm + star
+        else if agreeNow
+            stillList := stillList + (stillList == "" ? "" : ", ") + nm + star
+        if alertShorts and array.get(today, i) < 0 and nz(array.get(leg0, i)) < 0 and not (array.get(yday, i) < 0 and nz(array.get(leg1, i)) < 0)
+            shortList := shortList + (shortList == "" ? "" : ", ") + nm
+dayChg = ta.change(time("D"))
+newDay = timeframe.isdaily or timeframe.isweekly or timeframe.ismonthly or dayChg != 0
+if mode == "Momentum" and newDay and (newList != "" or shortList != "")
+    msg = "Dante Book — everything agrees\nNEW LONG: " + (newList == "" ? "none" : newList) + (stillList == "" ? "" : "\nStill agreeing: " + stillList) + (shortList == "" ? "" : "\nNEW SHORT: " + shortList) + "\n★ = all 3 trend systems long"
+    alert(msg, alert.freq_once_per_bar)
+
 // ---------------------------------------------------------------- table: coins sorted by book weight
-var table tb = table.new(position.top_right, 5, 32, bgcolor = color.new(color.black, 15), border_width = 1)
+f_size(x) => x == "Tiny" ? size.tiny : x == "Medium" ? size.normal : size.small
+f_pos(x) => x == "Top left" ? position.top_left : x == "Bottom right" ? position.bottom_right : x == "Bottom left" ? position.bottom_left : position.top_right
+var table tb = table.new(f_pos(tblPos), 4, 32, bgcolor = color.new(color.black, 25), border_width = 1)
 if barstate.islast
-    table.clear(tb, 0, 0, 4, 31)
-    table.cell(tb, 0, 0, mode, text_color = color.white)
-    table.cell(tb, 1, 0, "Signal today", text_color = color.white)
-    table.cell(tb, 2, 0, "7-day weight", text_color = color.white)
-    table.cell(tb, 3, 0, mode == "Momentum" ? "21d return" : "7d funding", text_color = color.white)
+    ts = f_size(txtSize)
+    table.clear(tb, 0, 0, 3, 31)
+    table.cell(tb, 0, 0, mode == "Momentum" ? "MOM" : "CARRY", text_color = color.white, text_size = ts)
+    table.cell(tb, 1, 0, "Signal", text_color = color.white, text_size = ts)
+    table.cell(tb, 2, 0, "Wt", text_color = color.white, text_size = ts)
+    if showVal
+        table.cell(tb, 3, 0, mode == "Momentum" ? "21d" : "Fund", text_color = color.white, text_size = ts)
     idx = array.sort_indices(weights, order.descending)
     row = 1
     for m = 0 to array.size(idx) - 1
         i = array.get(idx, m)
-        if i < n
+        if i < n and row <= maxRows and (not onlyActive or array.get(weights, i) != 0 or array.get(today, i) != 0)
             wgt = array.get(weights, i)
             sc  = matrix.get(scores, i, 0)
-            nm  = str.replace_all(str.replace_all(array.get(syms, i), "BINANCE:", ""), "USDT.P", "")
+            nm0 = str.replace_all(str.replace_all(array.get(syms, i), "BINANCE:", ""), "USDT.P", "")
+            agreeL = mode == "Momentum" and array.get(today, i) > 0 and nz(array.get(leg0, i)) > 0
+            nm  = agreeL ? nm0 + (array.get(all0, i) == 1 ? " ★" : " ✓") : nm0
             td  = array.get(today, i)
             yd  = array.get(yday, i)
-            sig = td > 0 and yd <= 0 ? "BUY" : td < 0 and yd >= 0 ? "SELL" : td > 0 ? "long pick" : td < 0 ? "short pick" : "-"
-            table.cell(tb, 0, row, nm, text_color = color.white)
-            table.cell(tb, 1, row, sig, text_color = td > 0 ? color.lime : td < 0 ? color.red : color.gray)
-            table.cell(tb, 2, row, str.tostring(wgt, "+0.00;-0.00"), text_color = wgt > 0 ? color.lime : wgt < 0 ? color.red : color.gray)
-            table.cell(tb, 3, row, na(sc) ? "no data" : mode == "Momentum" ? str.tostring(sc * 100, "+0.0;-0.0") + "%" : str.tostring(-sc * 100, "0.0000") + "%", text_color = color.white)
+            sig = td > 0 and yd <= 0 ? "BUY" : td < 0 and yd >= 0 ? "SELL" : td > 0 ? "long" : td < 0 ? "short" : "-"
+            table.cell(tb, 0, row, nm, text_color = color.white, text_size = ts)
+            table.cell(tb, 1, row, sig, text_color = td > 0 ? color.lime : td < 0 ? color.red : color.gray, text_size = ts)
+            table.cell(tb, 2, row, str.tostring(wgt, "+0.00;-0.00"), text_color = wgt > 0 ? color.lime : wgt < 0 ? color.red : color.gray, text_size = ts)
+            if showVal
+                table.cell(tb, 3, row, na(sc) ? "no data" : mode == "Momentum" ? str.tostring(sc * 100, "+0.0;-0.0") + "%" : str.tostring(-sc * 100, "0.0000") + "%", text_color = color.white, text_size = ts)
             row += 1

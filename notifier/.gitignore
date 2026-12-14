@@ -1,0 +1,5 @@
+state.json
+notify.log*
+.lock
+.env
+cron.log
