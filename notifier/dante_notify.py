@@ -16,7 +16,8 @@ RULES ARE COPIED FROM THE BACKTESTS (dante_st_hist.py, agree_book.py), not re-in
   flip-candle volume > 1.5x the 20-candle average; enter next open; stop 0.25 ATR(10) beyond the line, trails,
   only tightens; one trade per coin per timeframe; no new trade on the candle a trade exits (as backtested).
 
-DATA  Bybit public market data (no API key). Universe: the top N USDT perpetuals by 24h turnover (default 60).
+DATA  Bybit public market data (no API key). Universe: the top N by 24h turnover (default 60) among the crypto
+      coins the strategies were tested on (TESTED list). Stocks, ETFs, commodities and untested new tokens are skipped.
 SAFETY  Read-only: it never places orders and needs no exchange keys. The Discord webhook URL is read from the
         environment or a .env file next to this script (chmod 600); it is never printed or logged.
 
@@ -37,6 +38,7 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -135,6 +137,18 @@ def bybit_get(path: str, tries: int = 6) -> dict | None:
     return None
 
 
+# Only coins the strategies were TESTED on (2023-26 taker_data + Binance 2019-23 lists). Bybit's USDT-perp list
+# also holds TradFi perps (stocks, ETFs, commodities, pre-IPO, since Apr 2026) and brand-new tokens: never tested.
+TESTED = set("""1INCH AAVE ADA AIXBT ALGO ALPHA APT ARB ASTER ATOM AVAX AXS BAT BCH BNB BONK BTC CHZ COMP CRV DASH DOGE DOT EGLD ENJ EOS ETC ETH FARTCOIN FIL FLOKI FTM FTT GRASS GRT HBAR HYPE ICP INJ IOTA JTO JUP KAITO KAVA KSM LDO LINK LIT LTC LUNA MANA MATIC MOODENG NEAR NEO OMG ONDO ONE ONT OP ORDI PENGU PEPE PNUT POL POPCAT PUMP QTUM RATS RENDER RUNE S SAND SHIB SNX SOL SRM STX SUI SUSHI TAO THETA TIA TRUMP TRX UNI VET VIRTUAL WAVES WIF WLD XLM XMR XPL XRP XTZ ZEC ZIL""".split())
+
+
+def norm_base(base: str) -> str:
+    """1000PEPE -> PEPE, SHIB1000 -> SHIB (Bybit's size prefixes/suffixes)."""
+    if base == "1INCH":
+        return base
+    return re.sub(r"1000+$", "", re.sub(r"^1000+", "", base))
+
+
 def bybit_universe(top_n: int) -> list[str]:
     js = bybit_get("/v5/market/tickers?category=linear")
     if not js or js.get("retCode") != 0:
@@ -145,7 +159,7 @@ def bybit_universe(top_n: int) -> list[str]:
         if not sym.endswith("USDT"):
             continue
         base = sym[:-4]
-        if base in STABLES or base.startswith("USD"):
+        if base in STABLES or base.startswith("USD") or norm_base(base) not in TESTED:
             continue
         try:
             rows.append((float(t.get("turnover24h", 0)), sym))
