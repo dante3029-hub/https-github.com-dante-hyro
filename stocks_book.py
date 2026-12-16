@@ -24,12 +24,16 @@ UNIVERSES
         winners), which flatters any long or trend rule: shown, but it cannot pass on its own.
 CONTROLS  trend: each stock's own leg series circularly shifted by a random offset (keeps how often it is long or short,
           breaks the timing), 100 draws. momentum: k random longs and k random shorts each day, 100 draws.
-PRE-REGISTERED VERDICT  a leg works on stocks if, on FAIR, its excess over its control has monthly t > 2.0 and is > 0 in
-          both halves (split 2018-01-01). It is usable on Dante's list only if it ALSO has excess > 0 on LIST.
+PRE-REGISTERED VERDICT  (amended 16 Dec at Dante's request, still before any real-data run: the default run is his list
+          only.) A leg PASSES on the list if its excess over its control has monthly t > 2.0 and is > 0 in both halves
+          (split 2018-01-01). The list was picked with hindsight, so a list pass is weaker proof than an S&P pass.
+          With --sp500 (the original design): a leg works on stocks if, on FAIR, its excess has monthly t > 2.0 and is
+          > 0 in both halves; usable on the list only if it ALSO has excess > 0 on LIST.
 INFO (no verdict)  raw Sharpe with and without funding; buy-and-hold (equal-weight LIST, SPY); trend leg with the shorts
           removed; each LIST stock's own trend result.
-USAGE  python3 stocks_book.py             server; needs yfinance (pip install yfinance) and internet; first run downloads
-                                          ~800 tickers (10-20 min), cached in ./stock_cache for 3 days
+USAGE  python3 stocks_book.py             server; needs yfinance (pip install yfinance) and internet; Dante's list only
+                                          (~1 min); prices cached in ./stock_cache for 3 days
+       python3 stocks_book.py --sp500     also the point-in-time S&P 500 check (~870 tickers, 15-25 min the first time)
        python3 stocks_book.py --selftest  no internet: random walks must REJECT, trending fake prices must PASS the trend leg
 """
 import io
@@ -352,24 +356,26 @@ def main() -> int:
     sh_spy = sh(spy.close.pct_change()[days >= START])
     print(f"  SPY buy-and-hold Sharpe {sh_spy:.2f}")
 
-    # ---------------- FAIR: point-in-time S&P 500
-    cur, events = membership()
-    ever = sorted(set().union(*[m for _, m in events]) | cur)
-    print(f"\n-- FAIR: point-in-time S&P 500 ({len(ever)} tickers ever a member since {START.year}); downloading...", flush=True)
-    data = {}
-    for n, t in enumerate(ever):
-        d = fetch(yahoo(t))
-        if d is not None and len(d) > 60:
-            data[t] = d
-        if (n + 1) % 100 == 0:
-            print(f"   {n+1}/{len(ever)}  (found {len(data)})", flush=True)
-    L, C, R, cal = panel(data, days)
-    M = mask_for(events, days, list(L.columns))
-    full = mask_for(events, days, ever)
-    cov = M.values.sum() / max(full.values.sum(), 1)
-    print(f"  prices for {len(data)}/{len(ever)} tickers, member-day coverage {cov*100:.1f}% (missing = mostly long-delisted)")
-    fair = run_universe("FAIR", L, C, R, cal, M, 6, rg, NDRAW, SPLIT)
-    del L, C, R, M, full, data
+    # ---------------- FAIR: point-in-time S&P 500 (only with --sp500)
+    fair = None
+    if "--sp500" in sys.argv:
+        cur, events = membership()
+        ever = sorted(set().union(*[m for _, m in events]) | cur)
+        print(f"\n-- FAIR: point-in-time S&P 500 ({len(ever)} tickers ever a member since {START.year}); downloading...", flush=True)
+        data = {}
+        for n, t in enumerate(ever):
+            d = fetch(yahoo(t))
+            if d is not None and len(d) > 60:
+                data[t] = d
+            if (n + 1) % 100 == 0:
+                print(f"   {n+1}/{len(ever)}  (found {len(data)})", flush=True)
+        L, C, R, cal = panel(data, days)
+        M = mask_for(events, days, list(L.columns))
+        full = mask_for(events, days, ever)
+        cov = M.values.sum() / max(full.values.sum(), 1)
+        print(f"  prices for {len(data)}/{len(ever)} tickers, member-day coverage {cov*100:.1f}% (missing = mostly long-delisted)")
+        fair = run_universe("FAIR", L, C, R, cal, M, 6, rg, NDRAW, SPLIT)
+        del L, C, R, M, full, data
 
     # ---------------- LIST: Dante's names
     print("\n-- LIST: your names (SpaceX skipped: no trustworthy price history)", flush=True)
@@ -388,8 +394,11 @@ def main() -> int:
 
     print("\n  PRE-REGISTERED VERDICT")
     for leg in ("trend", "momentum"):
-        okf = fair[leg][0]; exl = lst[leg][1]
-        v = ("WORKS on stocks" + (" and usable on your list" if exl > 0 else ", but not on your list")) if okf else "does NOT work on stocks"
+        if fair is None:
+            v = "PASS on your list (picked with hindsight: weaker proof than a broad-market pass)" if lst[leg][0] else "REJECT on your list"
+        else:
+            okf = fair[leg][0]; exl = lst[leg][1]
+            v = ("WORKS on stocks" + (" and usable on your list" if exl > 0 else ", but not on your list")) if okf else "does NOT work on stocks"
         print(f"    {leg:<9} {v}")
     print()
     return 0
