@@ -568,6 +568,19 @@ def why(coins: str, local: Path | None, now: pd.Timestamp) -> int:
                 print(f"   {tf:<3} not enough candles"); continue
             for ln in flip_report(d, daily, tf, tf in tfs_on):
                 print(ln)
+        # daily trend systems: every change in the last 30 days goes in the next 11am daily message
+        S = daily_systems(daily); cutoff = daily.index[-1] - pd.Timedelta(days=30); rows = []
+        for k, nm in {"t1040": "Trend 10/40", "sts": "ST+structure", "turtle": "Turtle S2"}.items():
+            a = S[k]
+            for i in range(1, len(a)):
+                if daily.index[i] >= cutoff and np.isfinite(a[i]) and np.isfinite(a[i - 1]) and a[i] != a[i - 1]:
+                    w = "BUY" if a[i] > 0 else "SELL" if a[i] < 0 else "EXIT"
+                    rows.append((daily.index[i], f"   1D  day {daily.index[i]:%d %b}: {w} {nm} -> in the daily message "
+                                                 f"sent {daily.index[i] + pd.Timedelta('1D'):%a %d %b} 11am Melb"))
+        for _, ln in sorted(rows):
+            print(ln)
+        if not rows:
+            print("   1D  no daily trend system changes in the last 30 days")
     print("\nA flip shown as 'skipped' was filtered out by the tested rules (no alert, by design). The TradingView "
           "indicator marks those with an X. Charts on 1h, 2h, 6h or daily show signals that are never alerted "
           "(those timeframes did not pass testing).")
