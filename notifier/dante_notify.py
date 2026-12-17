@@ -28,6 +28,7 @@ SETUP (server)
   python3 dante_notify.py --test-webhook              # sends one test message
   crontab -e   ->   2 */4 * * * cd $HOME/dante_notify && /usr/bin/python3 dante_notify.py >> cron.log 2>&1
 OPTIONS  --dry-run  --test-webhook  --force (resend the latest candle)
+         --why BTC,AAVE (read-only: each recent Supertrend flip and whether it was alerted, and if not, why)
          --local DIR --now "2026-09-20 08:00" (testing on taker_data 1h CSVs)
 ENV      TIMEFRAMES=4h,8h  TOP_N=60  RISK_4H=0.5  RISK_8H=0.35  RISK_12H=0.25 (risk per trade, % of account)  COINS=ETH,SOL,... (override)
 """
@@ -149,7 +150,8 @@ def norm_base(base: str) -> str:
     return re.sub(r"1000+$", "", re.sub(r"^1000+", "", base))
 
 
-def bybit_universe(top_n: int) -> list[str]:
+def bybit_ranked() -> list[str]:
+    """Every tested coin's USDT perp on Bybit, highest 24h turnover first."""
     js = bybit_get("/v5/market/tickers?category=linear")
     if not js or js.get("retCode") != 0:
         raise RuntimeError(f"Bybit tickers failed: {js and js.get('retMsg')}")
@@ -166,7 +168,11 @@ def bybit_universe(top_n: int) -> list[str]:
         except (TypeError, ValueError):
             continue
     rows.sort(reverse=True)
-    return [s for _, s in rows[:top_n]]
+    return [s for _, s in rows]
+
+
+def bybit_universe(top_n: int) -> list[str]:
+    return bybit_ranked()[:top_n]
 
 
 def bybit_klines(symbol: str, tf: str, now: pd.Timestamp) -> pd.DataFrame | None:
@@ -458,12 +464,125 @@ def save_state(st: dict) -> None:
     os.replace(tmp, STATE_FILE)                 # atomic
 
 
+# ============================================================================ --why: explain missing alerts
+def melb(ts: pd.Timestamp) -> str:
+    try:
+        from zoneinfo import ZoneInfo
+        t = ts.tz_localize("UTC").tz_convert(ZoneInfo("Australia/Melbourne"))
+        return t.strftime("%-I%p").lower() + t.strftime(" %a Melb")
+    except Exception:
+        return ""
+
+
+def flip_report(d: pd.DataFrame, daily: pd.DataFrame, tf: str, alerts_on: bool, days_back: int = 30, n_last: int = 8) -> list[str]:
+    """Every Supertrend(10,3) flip in the last `days_back` days, with what the tested rules did with it (same
+    dante_events() the alerts use, so the answer is exactly what the notifier would have sent)."""
+    o, h, l, c, v = (d[k].to_numpy(float) for k in ("open", "high", "low", "close", "volume"))
+    tr, fu, fl = supertrend(h, l, c, 10, 3.0)
+    A = atr(h, l, c, 10)
+    dd = daily_dir_at(daily, d.index, tf)
+    vavg = pd.Series(v).rolling(20).mean().shift(1).to_numpy()
+    ev = dante_events(d, daily, tf, original_exit=(tf == "12h"))
+    n = len(c)
+    sig = {i: info for i, k, info in ev if k == "SIGNAL"}
+    exits = {i for i, k, _ in ev if k == "EXIT"}
+    windows, cur = [], None                                 # (signal candle, candle the trade is closed on)
+    for i, k, info in ev:
+        if k == "SIGNAL" and not info.get("skipped"):
+            cur = (i, info["side"])
+        elif k == "STOP" and cur is not None:
+            windows.append((cur[0], i, cur[1], "STOP")); cur = None
+        elif k == "EXIT" and cur is not None:
+            windows.append((cur[0], i + 1, cur[1], "EXIT")); cur = None
+    cutoff = d.index[-1] - pd.Timedelta(days=days_back)
+    flips = [i for i in range(21, n) if tr[i] != tr[i - 1] and tr[i] != 0 and tr[i - 1] != 0 and d.index[i] >= cutoff]
+    out = []
+    for i in flips[-n_last:]:
+        side = int(tr[i]); when = d.index[i] + TF_DELTA[tf]
+        vr = v[i] / vavg[i] if np.isfinite(vavg[i]) and vavg[i] > 0 else float("nan")
+        line = fl[i] if side > 0 else fu[i]
+        sent = "alert sent" if alerts_on else "signal, but this timeframe's alerts are off"
+        if i in sig and not sig[i].get("skipped"):
+            why = f"{'BUY' if side > 0 else 'SELL'} {sent}"
+        elif i in sig:
+            why = "skipped: the next candle opened past the stop (the backtest skips these)"
+        elif i in exits:
+            why = f"EXIT {sent}: it closed the open {'short' if side > 0 else 'long'} (no new trade on the candle a trade exits)"
+        elif any(a < i <= b for a, b, _, _ in windows):
+            a, b, s0, how = next(w for w in windows if w[0] < i <= w[1])
+            if how == "STOP" and b == i:
+                why = (f"STOPPED {'alert sent' if alerts_on else '(alerts off for this timeframe)'}: the open "
+                       f"{'long' if s0 > 0 else 'short'} hit its stop on this candle, so no new trade (as tested)")
+            else:
+                why = "skipped: the open trade closed on this candle"
+        elif not (np.isfinite(dd[i]) and dd[i] == side):
+            why = (f"skipped: daily trend is {'up' if dd[i] > 0 else 'down'}, so only {'longs' if dd[i] > 0 else 'shorts'} are taken"
+                   if np.isfinite(dd[i]) else "skipped: daily trend unknown")
+        elif not (np.isfinite(vr) and vr > 1.5):
+            why = f"skipped: volume {vr:.1f}x the 20-candle average (needs more than 1.5x)"
+        elif not (np.isfinite(line) and np.isfinite(A[i])):
+            why = "skipped: no stop level yet"
+        else:
+            why = "skipped: right after the previous trade closed"
+        out.append(f"   {tf:<3} {when:%d %b %H:%M} UTC ({melb(when)}) flip {'UP  ' if side > 0 else 'DOWN'} at {fmt_px(c[i])} -> {why}")
+    if not flips:
+        out.append(f"   {tf:<3} no Supertrend flips in the last {days_back} days")
+    if cur is not None:
+        out.append(f"   {tf:<3} open now: {'LONG' if cur[1] > 0 else 'SHORT'} since {d.index[cur[0]] + TF_DELTA[tf]:%d %b %H:%M} UTC")
+    return out
+
+
+def why(coins: str, local: Path | None, now: pd.Timestamp) -> int:
+    """python3 dante_notify.py --why BTC,AAVE : read-only, sends nothing, changes no state."""
+    tfs_on = [t.strip() for t in os.environ.get("TIMEFRAMES", "4h,8h").split(",") if t.strip() in ("4h", "8h", "12h")] or ["4h", "8h"]
+    fetch = (lambda s, tf: local_klines(local, s, tf, now)) if local else (lambda s, tf: bybit_klines(s, tf, now))
+    try:
+        runs = [ln for ln in (HERE / "notify.log").read_text(errors="replace").splitlines()[-400:] if "done:" in ln]
+        print("last notifier run (server clock): " + (runs[-1][:19] if runs else "none in notify.log"))
+    except OSError:
+        print("last notifier run: no notify.log next to the script")
+    print(f"alerts on for: {', '.join(tfs_on)}" + ("" if "12h" in tfs_on else "  (12h is off: add TIMEFRAMES=4h,8h,12h to .env to get it)"))
+    top_n = int(env_float("TOP_N", 60))
+    ranked = None
+    if not local:
+        try:
+            ranked = bybit_ranked()
+        except Exception as e:
+            print(f"could not read Bybit's coin list: {e}")
+    for coin in [x.strip().upper() for x in coins.split(",") if x.strip()]:
+        sym = coin if coin.endswith("USDT") else coin + "USDT"
+        print(f"\n{nice(sym)}")
+        if norm_base(sym[:-4]) not in TESTED:
+            print("   not a tested coin: it never gets alerts"); continue
+        if ranked is not None:
+            if sym not in ranked:
+                print(f"   {sym} not found on Bybit"); continue
+            r = ranked.index(sym) + 1
+            print(f"   rank {r} by 24h volume among tested coins -> {'IN' if r <= top_n else 'NOT IN'} the alert list (top {top_n})")
+        daily, d4 = fetch(sym, "1D"), fetch(sym, "4h")
+        if daily is None or d4 is None:
+            print("   no candle data"); continue
+        d12 = fetch(sym, "12h")
+        for tf, d in (("4h", d4), ("8h", make_8h(d4)), ("12h", d12)):
+            if d is None or len(d) < 60:
+                print(f"   {tf:<3} not enough candles"); continue
+            for ln in flip_report(d, daily, tf, tf in tfs_on):
+                print(ln)
+    print("\nA flip shown as 'skipped' was filtered out by the tested rules (no alert, by design). The TradingView "
+          "indicator marks those with an X. Charts on 1h, 2h, 6h or daily show signals that are never alerted "
+          "(those timeframes did not pass testing).")
+    return 0
+
+
 # ============================================================================ main
 def main() -> int:
     args = sys.argv[1:]
     dry = "--dry-run" in args; force = "--force" in args
     local = Path(args[args.index("--local") + 1]) if "--local" in args else None
     load_env()
+    if "--why" in args:
+        now_w = pd.Timestamp(args[args.index("--now") + 1]) if "--now" in args else pd.Timestamp(datetime.now(timezone.utc)).tz_convert(None)
+        return why(args[args.index("--why") + 1] if len(args) > args.index("--why") + 1 else "BTC", local, now_w)
     url = (os.environ.get("DANTE_WEBHOOK_URL") or os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
     if not dry and not (url.startswith("https://discord.com/api/webhooks/") or url.startswith("https://discordapp.com/api/webhooks/")):
         log.error("DISCORD_WEBHOOK_URL missing or not a Discord webhook (set it in .env). Use --dry-run to test.")
