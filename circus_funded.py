@@ -42,7 +42,7 @@ def build_lottery(P, rg):
 
 @njit(cache=True)
 def funded(tr, start_i, maxloss, cushion, cap, trailing, first_min, first_wait_d, first_split, sniper,
-           cycle_days, min_days, min_profit, cushion_first_only):
+           cycle_days, min_days, min_profit, cushion_first_only, risk, consist, lev):
     """returns (total paid to trader as a fraction of the account, days alive, number of payouts)."""
     n = tr.shape[0]
     k = np.searchsorted(tr[:, 0], start_i)
@@ -60,7 +60,7 @@ def funded(tr, start_i, maxloss, cushion, cap, trailing, first_min, first_wait_d
             cu = cushion if (npay == 0 or not cushion_first_only) else 0.0
             withdraw = profit - cu
             total = daypnl.sum()
-            ok = (traded.sum() >= min_days) and (withdraw > 0) and (profit >= min_profit) and (total > 0) and (daypnl.max() <= 0.4 * total)
+            ok = (traded.sum() >= min_days) and (withdraw > 0) and (profit >= min_profit) and (total > 0) and ((not consist) or daypnl.max() <= 0.4 * total)
             if npay == 0 and (cycle + 1) * cycle_days < first_wait_d:
                 ok = False
             if npay == 0 and profit < first_min:
@@ -81,7 +81,7 @@ def funded(tr, start_i, maxloss, cushion, cap, trailing, first_min, first_wait_d
         if sitting:
             k += 1; continue
         sd = tr[k, 3]; ret = tr[k, 4]; mae = tr[k, 5]
-        notional = min(0.01 * eq / sd, 3.0 * eq)
+        notional = min(risk * eq / sd, lev * eq)
         worst = eq - notional * (mae + FEE)
         if worst <= floor:
             alive_until = i; break
@@ -90,14 +90,14 @@ def funded(tr, start_i, maxloss, cushion, cap, trailing, first_min, first_wait_d
         if sniper:
             total = daypnl.sum()
             cu = cushion if (npay == 0 or not cushion_first_only) else 0.0
-            if eq - 1.0 - cu >= max(0.02, min_profit) and traded.sum() >= min_days and total > 0 and daypnl.max() <= 0.4 * total:
+            if eq - 1.0 - cu >= max(0.02, min_profit) and traded.sum() >= min_days and total > 0 and ((not consist) or daypnl.max() <= 0.4 * total):
                 sitting = True
         k += 1
     return paid, (alive_until - start_i) / 24.0, npay
 
 
 B = dict(maxloss=0.06, cushion=0.0, cap=1.0, trailing=False, first_min=0.0, first_wait_d=0, first_split=0.8,
-         cycle_days=14, min_days=5, min_profit=0.0, cushion_first_only=False)
+         cycle_days=14, min_days=5, min_profit=0.0, cushion_first_only=False, risk=0.01, consist=True, lev=3.0)
 RULES2 = {
     "base (14d)":                 dict(B),
     "30-day payouts":             dict(B, cycle_days=30),
@@ -132,7 +132,8 @@ def main():
         for s in styles + ["lottery", "sniper"]:
             res = np.array([funded(trades[s][c], i, R["maxloss"], R["cushion"], R["cap"], R["trailing"], R["first_min"],
                                    R["first_wait_d"], R["first_split"], s == "sniper",
-                                   R["cycle_days"], R["min_days"], R["min_profit"], R["cushion_first_only"]) for c, i in starts])
+                                   R["cycle_days"], R["min_days"], R["min_profit"], R["cushion_first_only"],
+                                   R["risk"], R["consist"], R["lev"]) for c, i in starts])
             paid, life, npay = res[:, 0], res[:, 1], res[:, 2]
             rows.append(dict(rules=rn, style=s, avg_paid=paid.mean(), median_paid=np.median(paid),
                              ever_paid=(npay > 0).mean(), life_days=life.mean()))
