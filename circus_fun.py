@@ -22,6 +22,7 @@ import numpy as np, pandas as pd
 import circus_grid as G
 
 FEE = G.FEE
+F_NORULES = False  # set by circus_norules.py so it writes its own csv
 
 
 def act_rules():
@@ -190,7 +191,7 @@ def main():
         rows.append(dict(act=name, normal=normal, best_style=max(res[s] for s in G.STYLES), gambler=res["gambler"]))
         print(f"  {name:<17} normal {normal*100:5.1f}%  best style {rows[-1]['best_style']*100:5.1f}%  gambler {res['gambler']*100:5.1f}%"
               + "   (" + "  ".join(f"{s} {res[s]*100:.1f}" for s in G.STYLES) + ")", flush=True)
-    pd.DataFrame(rows).to_csv("circus_fun_easy.csv" if "easy" in sys.argv else "circus_fun.csv", index=False)
+    pd.DataFrame(rows).to_csv(("circus_norules.csv" if F_NORULES else "circus_fun_easy.csv") if "easy" in sys.argv else "circus_fun.csv", index=False)
 
 
 if __name__ == "__main__":
