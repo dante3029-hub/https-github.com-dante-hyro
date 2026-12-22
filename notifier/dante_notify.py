@@ -17,7 +17,7 @@ RULES ARE COPIED FROM THE BACKTESTS (dante_st_hist.py, agree_book.py), not re-in
   only tightens; one trade per coin per timeframe; no new trade on the candle a trade exits (as backtested).
 
 DATA  Bybit public market data (no API key). Universe: the top N by 24h turnover (default 60) among the crypto
-      coins the strategies were tested on (TESTED list). Stocks, ETFs, commodities and untested new tokens are skipped.
+      crypto perps by 24h turnover (Bybit symbolType; stocks, ETFs, commodities, forex skipped; listed < MIN_AGE_DAYS skipped).
 SAFETY  Read-only: it never places orders and needs no exchange keys. The Discord webhook URL is read from the
         environment or a .env file next to this script (chmod 600); it is never printed or logged.
 
@@ -30,7 +30,7 @@ SETUP (server)
 OPTIONS  --dry-run  --test-webhook  --force (resend the latest candle)
          --why BTC,AAVE (read-only: each recent Supertrend flip and whether it was alerted, and if not, why)
          --local DIR --now "2026-09-20 08:00" (testing on taker_data 1h CSVs)
-ENV      TIMEFRAMES=4h,8h  TOP_N=60  RISK_4H=0.5  RISK_8H=0.35  RISK_12H=0.25 (risk per trade, % of account)  COINS=ETH,SOL,... (override)
+ENV      TIMEFRAMES=4h,8h  TOP_N=60  MIN_AGE_DAYS=60  RISK_4H=0.5  RISK_8H=0.35  RISK_12H=0.25 (risk per trade, % of account)  COINS=ETH,SOL,... (override)
 """
 from __future__ import annotations
 
@@ -138,8 +138,12 @@ def bybit_get(path: str, tries: int = 6) -> dict | None:
     return None
 
 
-# Only coins the strategies were TESTED on (2023-26 taker_data + Binance 2019-23 lists). Bybit's USDT-perp list
-# also holds TradFi perps (stocks, ETFs, commodities, pre-IPO, since Apr 2026) and brand-new tokens: never tested.
+# Which perps get alerts (changed 22 Dec 2026): every CRYPTO USDT perp on Bybit, ranked by 24h turnover. Bybit's
+# instruments-info marks TradFi with symbolType ("stock", "commodity", "forex", "etf", ...); only "" (normal crypto)
+# and "innovation" (innovation-zone crypto) pass, so any new TradFi type Bybit adds is blocked by default.
+# Coins listed fewer than MIN_AGE_DAYS ago are skipped (the daily filter needs history). TESTED is kept only to
+# label alerts for coins that were not in our backtest data.
+CRYPTO_TYPES = {"", "innovation"}
 TESTED = set("""1INCH AAVE ADA AIXBT ALGO ALPHA APT ARB ASTER ATOM AVAX AXS BAT BCH BNB BONK BTC CHZ COMP CRV DASH DOGE DOT EGLD ENJ EOS ETC ETH FARTCOIN FIL FLOKI FTM FTT GRASS GRT HBAR HYPE ICP INJ IOTA JTO JUP KAITO KAVA KSM LDO LINK LIT LTC LUNA MANA MATIC MOODENG NEAR NEO OMG ONDO ONE ONT OP ORDI PENGU PEPE PNUT POL POPCAT PUMP QTUM RATS RENDER RUNE S SAND SHIB SNX SOL SRM STX SUI SUSHI TAO THETA TIA TRUMP TRX UNI VET VIRTUAL WAVES WIF WLD XLM XMR XPL XRP XTZ ZEC ZIL""".split())
 
 
@@ -150,18 +154,51 @@ def norm_base(base: str) -> str:
     return re.sub(r"1000+$", "", re.sub(r"^1000+", "", base))
 
 
+def bybit_crypto_perps() -> dict[str, str]:
+    """symbol -> why it is excluded ('' = allowed), for every trading linear USDT perpetual on Bybit."""
+    out, cursor, now_ms = {}, "", time.time() * 1000
+    min_age = env_float("MIN_AGE_DAYS", 60)
+    for _ in range(20):                                          # pages of 1000; Bybit has ~600 linear perps
+        js = bybit_get("/v5/market/instruments-info?category=linear&status=Trading&limit=1000"
+                       + (f"&cursor={cursor}" if cursor else ""))
+        if not js or js.get("retCode") != 0:
+            raise RuntimeError(f"Bybit instruments-info failed: {js and js.get('retMsg')}")
+        res = js.get("result") or {}
+        for it in res.get("list") or []:
+            sym = it.get("symbol", "")
+            if not sym.endswith("USDT") or it.get("contractType") != "LinearPerpetual":
+                continue
+            base, stype = sym[:-4], str(it.get("symbolType") or "").lower()
+            try:
+                age_d = (now_ms - float(it.get("launchTime") or 0)) / 86_400_000
+            except (TypeError, ValueError):
+                age_d = 0.0
+            if base in STABLES or base.startswith("USD"):
+                out[sym] = "stablecoin"
+            elif stype not in CRYPTO_TYPES:
+                out[sym] = f"TradFi ({stype})"
+            elif age_d < min_age:
+                out[sym] = f"listed {age_d:.0f} days ago (needs {min_age:.0f})"
+            else:
+                out[sym] = ""
+        cursor = res.get("nextPageCursor") or ""
+        if not cursor:
+            break
+    if not out:
+        raise RuntimeError("Bybit instruments-info returned no linear perps")
+    return out
+
+
 def bybit_ranked() -> list[str]:
-    """Every tested coin's USDT perp on Bybit, highest 24h turnover first."""
+    """Every allowed crypto USDT perp on Bybit, highest 24h turnover first."""
+    allowed = {s for s, why in bybit_crypto_perps().items() if not why}
     js = bybit_get("/v5/market/tickers?category=linear")
     if not js or js.get("retCode") != 0:
         raise RuntimeError(f"Bybit tickers failed: {js and js.get('retMsg')}")
     rows = []
     for t in js["result"]["list"]:
         sym = t.get("symbol", "")
-        if not sym.endswith("USDT"):
-            continue
-        base = sym[:-4]
-        if base in STABLES or base.startswith("USD") or norm_base(base) not in TESTED:
+        if sym not in allowed:
             continue
         try:
             rows.append((float(t.get("turnover24h", 0)), sym))
@@ -402,10 +439,11 @@ def dante_lines(sym: str, tf: str, events: list, last: int, risk_pct: float) -> 
             ref, stop = info["ref"], info["stop"]; dist = abs(ref - stop) / ref
             size = risk_pct / 100 / dist * 100 if dist > 0 else float("nan")
             emoji, word = ("🟢", "BUY") if side > 0 else ("🔴", "SELL")
-            out.append(f"{emoji} **{word} {nice(sym)}** ({tf}) — enter next open ≈ {fmt_px(ref)} · stop {fmt_px(stop)} "
-                       f"({dist*100:.1f}%) · size ≈ {size:.1f}% of account at {risk_pct}% risk")
+            tag = "" if norm_base(sym[:-4]) in TESTED else " · not in backtest data"
+            out.append(f"{emoji} **{word} {nice(sym)}** ({tf}) — enter NOW, signal candle closed ≈ {fmt_px(ref)} · stop {fmt_px(stop)} "
+                       f"({dist*100:.1f}%) · size ≈ {size:.1f}% of account at {risk_pct}% risk{tag}")
         elif kind == "EXIT":
-            out.append(f"⚪ **EXIT {nice(sym)} {dirw}** ({tf}) — {info['why']}, close at next open ≈ {fmt_px(info['ref'])}")
+            out.append(f"⚪ **EXIT {nice(sym)} {dirw}** ({tf}) — {info['why']}, close NOW ≈ {fmt_px(info['ref'])}")
         elif kind == "STOP":
             pnl = side * (info["price"] / info["entry"] - 1) * 100
             out.append(f"🟠 **STOPPED {nice(sym)} {dirw}** ({tf}) at {fmt_px(info['price'])} ({pnl:+.1f}% on price)")
@@ -543,22 +581,24 @@ def why(coins: str, local: Path | None, now: pd.Timestamp) -> int:
         print("last notifier run: no notify.log next to the script")
     print(f"alerts on for: {', '.join(tfs_on)}" + ("" if "12h" in tfs_on else "  (12h is off: add TIMEFRAMES=4h,8h,12h to .env to get it)"))
     top_n = int(env_float("TOP_N", 60))
-    ranked = None
+    ranked, kinds = None, {}
     if not local:
         try:
-            ranked = bybit_ranked()
+            kinds = bybit_crypto_perps(); ranked = bybit_ranked()
         except Exception as e:
             print(f"could not read Bybit's coin list: {e}")
     for coin in [x.strip().upper() for x in coins.split(",") if x.strip()]:
         sym = coin if coin.endswith("USDT") else coin + "USDT"
         print(f"\n{nice(sym)}")
+        if kinds.get(sym):
+            print(f"   skipped: {kinds[sym]} -> never gets alerts"); continue
         if norm_base(sym[:-4]) not in TESTED:
-            print("   not a tested coin: it never gets alerts"); continue
+            print("   note: not in our backtest data (alerts still on)")
         if ranked is not None:
             if sym not in ranked:
                 print(f"   {sym} not found on Bybit"); continue
             r = ranked.index(sym) + 1
-            print(f"   rank {r} by 24h volume among tested coins -> {'IN' if r <= top_n else 'NOT IN'} the alert list (top {top_n})")
+            print(f"   rank {r} by 24h volume among crypto perps -> {'IN' if r <= top_n else 'NOT IN'} the alert list (top {top_n})")
         daily, d4 = fetch(sym, "1D"), fetch(sym, "4h")
         if daily is None or d4 is None:
             print("   no candle data"); continue
