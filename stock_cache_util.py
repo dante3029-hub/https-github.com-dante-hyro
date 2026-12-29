@@ -13,7 +13,8 @@ def _clean(d, cols):
     if not set(cols) <= set(d.columns): return None
     d = d[cols].astype(float).dropna()
     d = d[(d.close > 0) & (d.high >= d.low)]
-    idx = pd.DatetimeIndex(d.index); d.index = (idx.tz_localize(None) if idx.tz is not None else idx).normalize()
+    idx = pd.DatetimeIndex(pd.to_datetime(d.index, errors="coerce")); d.index = (idx.tz_localize(None) if idx.tz is not None else idx).normalize()
+    d = d[d.index.notna()]
     return d[~d.index.duplicated()].sort_index()
 
 
@@ -33,7 +34,9 @@ def cached(t, cols, cache_dir, warm):
     old = None
     if os.path.exists(p):
         try:
-            old = pd.read_csv(p, index_col=0, parse_dates=True)
+            old = pd.read_csv(p, index_col=0)
+            old.index = pd.to_datetime(old.index, errors="coerce")       # always real dates, whatever pandas guessed
+            old = old[old.index.notna()].sort_index()
             old = old if len(old) and set(cols) <= set(old.columns) else None
         except Exception:
             old = None
