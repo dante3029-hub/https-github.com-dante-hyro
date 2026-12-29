@@ -34,6 +34,8 @@ INFO (no verdict)  raw Sharpe with and without funding; buy-and-hold (equal-weig
 USAGE  python3 stocks_book.py             server; needs yfinance (pip install yfinance) and internet; Dante's list only
                                           (~1 min); prices cached in ./stock_cache for 3 days
        python3 stocks_book.py --sp500     also the point-in-time S&P 500 check (~870 tickers, 15-25 min the first time)
+       python3 stocks_book.py --sp500 --last10   AMENDED 29 Dec 2026 (Dante, before any --sp500 run): 2016-26 only,
+                                          split 2021-01-01 (same rules, same pass bar)
        python3 stocks_book.py --selftest  no internet: random walks must REJECT, trending fake prices must PASS the trend leg
 """
 import io
@@ -51,6 +53,8 @@ warnings.filterwarnings("ignore")
 FEE = 0.00085
 FUND = 0.0003                      # per calendar day, paid by longs (0.01% per 8 h)
 START, SPLIT = pd.Timestamp("2010-01-01"), pd.Timestamp("2018-01-01")
+if "--last10" in sys.argv:          # amendment 29 Dec 2026 (Dante), before any --sp500 run: last 10 years only
+    START, SPLIT = pd.Timestamp("2016-01-01"), pd.Timestamp("2021-01-01")
 WARM = "2008-06-01"
 NDRAW = 100
 CACHE = "stock_cache"
