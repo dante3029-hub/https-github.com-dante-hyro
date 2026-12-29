@@ -32,7 +32,7 @@ PRE-REGISTERED VERDICT  (amended 16 Dec at Dante's request, still before any rea
 INFO (no verdict)  raw Sharpe with and without funding; buy-and-hold (equal-weight LIST, SPY); trend leg with the shorts
           removed; each LIST stock's own trend result.
 USAGE  python3 stocks_book.py             server; needs yfinance (pip install yfinance) and internet; Dante's list only
-                                          (~1 min); prices cached in ./stock_cache for 3 days
+                                          (~1 min); prices kept in ./stock_cache; later runs only fetch new days
        python3 stocks_book.py --sp500     also the point-in-time S&P 500 check (~870 tickers, 15-25 min the first time)
        python3 stocks_book.py --sp500 --last10   AMENDED 29 Dec 2026 (Dante, before any --sp500 run): 2016-26 only,
                                           split 2021-01-01 (same rules, same pass bar)
@@ -135,41 +135,10 @@ def yahoo(t: str) -> str:
 
 
 def fetch(t: str):
-    """daily high/low/close from Yahoo (split/dividend adjusted), cached 3 days. None if Yahoo has nothing."""
-    os.makedirs(CACHE, exist_ok=True)
-    p = os.path.join(CACHE, t.replace("/", "_") + ".csv")
-    if os.path.exists(p) and time.time() - os.path.getmtime(p) < 3 * 86400:
-        try:
-            d = pd.read_csv(p, index_col=0, parse_dates=True)
-            return d if len(d) else None
-        except Exception:
-            pass
-    import yfinance as yf
-    d = None
-    for attempt in range(3):
-        try:
-            d = yf.download(t, start=WARM, auto_adjust=True, progress=False, threads=False)
-            break
-        except Exception as e:                                   # rate limit / network: back off and retry
-            print(f"  retry {t}: {e}", flush=True)
-            time.sleep(5 * (attempt + 1))
-    if d is None or d.empty:
-        return None
-    if isinstance(d.columns, pd.MultiIndex):
-        d.columns = d.columns.get_level_values(0)
-    d = d.rename(columns=str.lower)
-    if not {"high", "low", "close"} <= set(d.columns):
-        return None
-    d = d[["high", "low", "close"]].astype(float).dropna()
-    d = d[(d.close > 0) & (d.high >= d.low)]
-    idx = pd.DatetimeIndex(d.index)
-    if idx.tz is not None:
-        idx = idx.tz_localize(None)
-    d.index = idx.normalize()
-    d = d[~d.index.duplicated()].sort_index()
-    if len(d):
-        d.to_csv(p)
-    return d if len(d) else None
+    """daily high/low/close from Yahoo (split/dividend adjusted). Kept on disk for good; later runs only fetch new days
+    (stock_cache_util). None if Yahoo has nothing."""
+    import stock_cache_util as U
+    return U.cached(t, ["high", "low", "close"], CACHE, WARM)
 
 
 def membership():
@@ -368,7 +337,7 @@ def main() -> int:
         print(f"\n-- FAIR: point-in-time S&P 500 ({len(ever)} tickers ever a member since {START.year}); downloading...", flush=True)
         data, misses, pauses = {}, [], 0
         for n, t in enumerate(ever):
-            d = fetch(yahoo(t))
+            t0 = time.time(); d = fetch(yahoo(t)); went_online = time.time() - t0 > 0.05
             if d is not None and len(d) > 60:
                 data[t] = d; misses = []
             else:
@@ -384,7 +353,7 @@ def main() -> int:
                     if d is not None and len(d) > 60:
                         data[m] = d
                 misses = []
-            time.sleep(0.4)                                      # gentle pace: ~870 tickers in ~6 min
+            if went_online: time.sleep(0.4)                      # gentle pace, only when Yahoo was called
             if (n + 1) % 100 == 0:
                 print(f"   {n+1}/{len(ever)}  (found {len(data)})", flush=True)
         L, C, R, cal = panel(data, days)

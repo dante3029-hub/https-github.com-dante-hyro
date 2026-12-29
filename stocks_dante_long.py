@@ -18,7 +18,7 @@ CONTROL   stocks go up, so the bar is not "makes money" but "beats just holding"
 BAR (2 variants)  monthly-clustered excess t >= 2.3, excess > 0 in both halves, average return > 0 in both halves.
 INFO      average R, win rate, days held, % of time invested; buy-and-hold of the same members.
 USAGE  python3 stocks_dante_long.py           (server, needs yfinance; downloads OHLCV for ~770 tickers into
-                                               ./stock_cache_ohlcv the first time, ~10 min with rate-limit pauses)
+                                               ./stock_cache_ohlcv ONCE (~10 min); later runs only fetch new days)
        python3 stocks_dante_long.py --selftest  (no internet: up-drifting random walks must REJECT, trending fakes PASS)
 """
 import math, os, sys, time, warnings
@@ -32,36 +32,18 @@ CACHE = "stock_cache_ohlcv"
 
 # ------------------------------------------------------------------ data
 def fetch(t):
-    os.makedirs(CACHE, exist_ok=True)
-    p = os.path.join(CACHE, t.replace("/", "_") + ".csv")
-    if os.path.exists(p) and time.time() - os.path.getmtime(p) < 5 * 86400:
-        try:
-            d = pd.read_csv(p, index_col=0, parse_dates=True); return d if len(d) else None
-        except Exception:
-            pass
-    import yfinance as yf
-    d = None
-    for k in range(3):
-        try:
-            d = yf.download(t, start=WARM, auto_adjust=True, progress=False, threads=False); break
-        except Exception as e:
-            print(f"  retry {t}: {e}", flush=True); time.sleep(5 * (k + 1))
-    if d is None or d.empty: return None
-    if isinstance(d.columns, pd.MultiIndex): d.columns = d.columns.get_level_values(0)
-    d = d.rename(columns=str.lower)
-    if not {"open", "high", "low", "close", "volume"} <= set(d.columns): return None
-    d = d[["open", "high", "low", "close", "volume"]].astype(float).dropna()
-    d = d[(d.close > 0) & (d.open > 0) & (d.high >= d.low)]
-    idx = pd.DatetimeIndex(d.index); d.index = (idx.tz_localize(None) if idx.tz is not None else idx).normalize()
-    d = d[~d.index.duplicated()].sort_index()
-    if len(d): d.to_csv(p)
+    import stock_cache_util as U
+    d = U.cached(t, ["open", "high", "low", "close", "volume"], CACHE, WARM)
+    if d is None: return None
+    d = d[(d.open > 0)]
     return d if len(d) else None
 
 
 def download(tickers):
     data, misses, pauses = {}, [], 0
     for n, t in enumerate(tickers):
-        y = t.replace(".", "-"); d = fetch(y)
+        y = t.replace(".", "-"); t0 = time.time(); d = fetch(y)
+        if time.time() - t0 > 0.05: time.sleep(0.4)                 # only pace calls that went to Yahoo
         if d is not None and len(d) > 300: data[t] = d; misses = []
         else: misses.append(t)
         if len(misses) >= 6 and pauses < 10:
@@ -72,7 +54,6 @@ def download(tickers):
                 d = fetch(m.replace(".", "-"))
                 if d is not None and len(d) > 300: data[m] = d
             misses = []
-        time.sleep(0.4)
         if (n + 1) % 100 == 0: print(f"   {n+1}/{len(tickers)}  (found {len(data)})", flush=True)
     return data
 
