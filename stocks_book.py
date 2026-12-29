@@ -366,11 +366,25 @@ def main() -> int:
         cur, events = membership()
         ever = sorted(set().union(*[m for _, m in events]) | cur)
         print(f"\n-- FAIR: point-in-time S&P 500 ({len(ever)} tickers ever a member since {START.year}); downloading...", flush=True)
-        data = {}
+        data, misses, pauses = {}, [], 0
         for n, t in enumerate(ever):
             d = fetch(yahoo(t))
             if d is not None and len(d) > 60:
-                data[t] = d
+                data[t] = d; misses = []
+            else:
+                misses.append(t)
+            # Yahoo answers a rate limit with "possibly delisted" for every ticker, live ones included. 6 misses in a
+            # row is very unlikely from real delistings, so pause and retry those before going on (max 10 pauses).
+            if len(misses) >= 6 and pauses < 10:
+                pauses += 1
+                print(f"   {len(misses)} misses in a row: Yahoo is probably rate-limiting. Pausing 90 s ({pauses}/10)...", flush=True)
+                time.sleep(90)
+                for m in misses:
+                    d = fetch(yahoo(m))
+                    if d is not None and len(d) > 60:
+                        data[m] = d
+                misses = []
+            time.sleep(0.4)                                      # gentle pace: ~870 tickers in ~6 min
             if (n + 1) % 100 == 0:
                 print(f"   {n+1}/{len(ever)}  (found {len(data)})", flush=True)
         L, C, R, cal = panel(data, days)
