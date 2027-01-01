@@ -63,7 +63,7 @@ def build(b4, b8):
     for a, s in zip(T.itertuples(), S):
         d = b4[a.coin]; w = d.loc[a.inn:a.out - pd.Timedelta(hours=a.h) - pd.Timedelta(hours=.5)]; L = a.b - a.a; cost = 2 * FEE * a.e / a.full
         g = w.reindex(G[a.a:a.b]); ok = a.side * (g.close.to_numpy() - a.e) / a.full - cost; lo = a.side * ((g.low if a.side > 0 else g.high).to_numpy() - a.e) / a.full - cost
-        mk = pd.Series(ok).ffill().fillna(0).to_numpy(); mk[-1] = a.r; wo = np.minimum(np.where(np.isfinite(lo), lo, mk), mk); wo[-1] = a.r
+        mk = pd.Series(ok).ffill().fillna(0).to_numpy().copy(); mk[-1] = a.r; wo = np.minimum(np.where(np.isfinite(lo), lo, mk), mk).copy(); wo[-1] = a.r
         if a.h == 8 and L > 1: mk[-2] = a.r if not np.isfinite(ok[-2]) else mk[-2]; wo[-2] = min(mk[-2], a.r)
         lk = np.repeat(np.r_[-1., s[6]], a.h // 4)[:L]; rk = np.maximum(0, -np.pad(lk, (0, L - len(lk)), mode="edge")); M.append((mk, wo, rk))
     return T, M, G
