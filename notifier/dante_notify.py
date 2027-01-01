@@ -628,11 +628,154 @@ def why(coins: str, local: Path | None, now: pd.Timestamp) -> int:
 
 
 # ============================================================================ main
+# ============================================================================ alert journal + --track (added 1 Jan 2027)
+JOURNAL = HERE / "alerts.csv"
+FEE_SIDE = 0.00085                       # same cost as the backtest (taker + slippage, per side)
+
+
+def journal(sym: str, tf: str, d: pd.DataFrame, events: list, k: int) -> None:
+    """Append every alert that is about to be sent to alerts.csv (one line each). Never raises."""
+    try:
+        rows = []
+        for i, kind, info in events:
+            if i != k or (kind == "SIGNAL" and info.get("skipped")):
+                continue
+            px = info.get("ref", info.get("price", np.nan))
+            rows.append(f"{(d.index[i] + TF_DELTA[tf]).isoformat()},{sym},{tf},{kind},{info.get('side', 0)},"
+                        f"{px:.10g},{info.get('stop', np.nan):.10g}")
+        if rows:
+            new = not JOURNAL.exists()
+            with open(JOURNAL, "a") as f:
+                if new:
+                    f.write("candle_closed_utc,symbol,tf,kind,side,price,stop\n")
+                f.write("\n".join(rows) + "\n")
+    except Exception as e:
+        log.warning("could not write alerts.csv: %s", e)
+
+
+def replay_trades(sym: str, tf: str, d: pd.DataFrame, daily: pd.DataFrame, since: pd.Timestamp) -> list[dict]:
+    """Every trade the alert rules took whose SIGNAL candle closed on/after `since`, with its result in R after fees.
+    Uses dante_events, the exact function that produces the Discord alerts."""
+    ev = dante_events(d, daily, tf, original_exit=(tf == "12h"))
+    o, c = d.open.to_numpy(float), d.close.to_numpy(float)
+    out, cur = [], None
+    for i, kind, info in ev:
+        if kind == "SIGNAL":
+            if info.get("skipped") or i + 1 >= len(d):
+                cur = None
+                if i + 1 >= len(d) and d.index[i] + TF_DELTA[tf] >= since:
+                    out.append(dict(sym=sym, tf=tf, side=info["side"], signal=d.index[i] + TF_DELTA[tf],
+                                    entry=np.nan, stop=info["stop"], status="enter now", R=np.nan))
+                continue
+            e = o[i + 1]
+            cur = dict(sym=sym, tf=tf, side=info["side"], signal=d.index[i] + TF_DELTA[tf], entry=e, stop=info["stop"],
+                       risk=abs(e - info["stop"]), half=None, status="open", R=np.nan, exit=np.nan)
+            if cur["signal"] >= since:
+                out.append(cur)
+            else:
+                pass                                 # older trade: followed for its exits, not reported
+        elif cur is None:
+            continue
+        elif kind == "TP1":
+            cur["half"] = info["price"]
+        elif kind in ("STOP", "EXIT"):
+            if kind == "STOP":
+                px = info["price"]
+            else:
+                px = o[i + 1] if i + 1 < len(d) else np.nan
+            if np.isfinite(px):
+                cur.update(status="stopped" if kind == "STOP" else "exited", exit=px, closed=d.index[min(i + 1, len(d) - 1)])
+            else:
+                cur.update(status="exit now", exit=c[-1])
+            cur = None
+    for t in out:                                              # R after fees; open trades marked to the last close
+        if not np.isfinite(t.get("entry", np.nan)):
+            continue
+        px = t["exit"] if np.isfinite(t.get("exit", np.nan)) else c[-1]
+        if t["status"] == "open":
+            t["exit"] = px
+        s, e, r = t["side"], t["entry"], t["risk"]
+        if t.get("half") is not None:                          # 12h: half off at TP1
+            gross = 0.5 * s * (t["half"] - e) + 0.5 * s * (px - e)
+        else:
+            gross = s * (px - e)
+        t["R"] = (gross - FEE_SIDE * (e + px)) / r if r > 0 else np.nan
+    return out
+
+
+def track(local: Path | None, now: pd.Timestamp, since: pd.Timestamp, post: bool) -> int:
+    """python3 dante_notify.py --track [--since 2026-12-01] [--post] : replays the alert rules and prints what every
+    alert since `since` made (R after fees, and % of account at your RISK_ settings). Read-only; --post also sends
+    the summary to Discord."""
+    tfs = [t.strip() for t in os.environ.get("TIMEFRAMES", "4h,8h").split(",") if t.strip() in ("4h", "8h", "12h")] or ["4h", "8h"]
+    risk = {"4h": env_float("RISK_4H", 0.5), "8h": env_float("RISK_8H", 0.35), "12h": env_float("RISK_12H", 0.25)}
+    if os.environ.get("COINS"):
+        syms = [x.strip().upper() + ("" if x.strip().upper().endswith("USDT") else "USDT") for x in os.environ["COINS"].split(",") if x.strip()]
+    elif local:
+        syms = sorted(p.name.replace("_1h.csv", "") + "USDT" for p in local.glob("*_1h.csv"))
+    else:
+        syms = bybit_universe(int(env_float("TOP_N", 60)))
+    fetch = (lambda x, tf: local_klines(local, x, tf, now)) if local else (lambda x, tf: bybit_klines(x, tf, now))
+    trades = []
+    for sym in syms:
+        try:
+            daily = fetch(sym, "1D"); d4 = fetch(sym, "4h"); d12 = fetch(sym, "12h") if "12h" in tfs else None
+        except Exception as e:
+            log.warning("%s: fetch error %s", sym, e); continue
+        if daily is None or d4 is None:
+            continue
+        for tf, d in (("4h", d4), ("8h", make_8h(d4)), ("12h", d12)):
+            if tf in tfs and d is not None and len(d) >= 60:
+                try:
+                    trades += replay_trades(sym, tf, d, daily, since)
+                except Exception as e:
+                    log.warning("%s %s: replay error %s", sym, tf, e)
+    expect = {"4h": 0.169, "8h": 0.235, "12h": None}
+    lines = [f"📒 **Alert check** — every alert since {since.strftime('%d %b %Y')} (top {len(syms)} coins now, "
+             f"fees 0.085%/side, open trades marked to the last close)"]
+    for tf in tfs:
+        tt = [t for t in trades if t["tf"] == tf and np.isfinite(t.get("R", np.nan))]
+        done = [t for t in tt if t["status"] in ("stopped", "exited")]; op = [t for t in tt if t["status"] not in ("stopped", "exited")]
+        if not tt:
+            lines.append(f"**{tf}:** no alerts in this window"); continue
+        Rd = np.array([t["R"] for t in done]) if done else np.array([])
+        Ro = np.array([t["R"] for t in op]) if op else np.array([])
+        tot = Rd.sum() + Ro.sum()
+        lines.append(f"**{tf}:** {len(done)} closed, win {100 * (Rd > 0).mean() if len(Rd) else 0:.0f}%, "
+                     f"avg {Rd.mean() if len(Rd) else 0:+.2f}R, closed {Rd.sum():+.1f}R · {len(op)} open {Ro.sum():+.1f}R · "
+                     f"total {tot:+.1f}R = {tot * risk[tf]:+.1f}% of account at {risk[tf]}% risk"
+                     + (f" (backtest expects {expect[tf]:+.3f}R a trade)" if expect.get(tf) else ""))
+    lines.append("")
+    for t in sorted(trades, key=lambda t: t["signal"]):
+        if not np.isfinite(t.get("R", np.nan)):
+            lines.append(f"  {t['signal'].strftime('%d %b %H:%M')} {t['tf']:>3} {'BUY ' if t['side'] > 0 else 'SELL'} "
+                         f"{nice(t['sym']):<10} {t['status']}")
+            continue
+        lines.append(f"  {t['signal'].strftime('%d %b %H:%M')} {t['tf']:>3} {'BUY ' if t['side'] > 0 else 'SELL'} {nice(t['sym']):<10} "
+                     f"in {fmt_px(t['entry'])} → {fmt_px(t['exit'])} {t['status']:<8} {t['R']:+.2f}R")
+    if len(syms) and not local:
+        lines.append("\nNote: coins are today's top list; a coin that left the list since then is not included. "
+                     "alerts.csv (written from now on) records exactly what was sent.")
+    print("\n".join(lines))
+    if post:
+        url = (os.environ.get("DANTE_WEBHOOK_URL") or os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
+        if not url.startswith("https://discord"):
+            log.error("no Discord webhook in .env"); return 2
+        summary = [ln for ln in lines if not ln.startswith("  ")]
+        for m in chunks(summary[1:], summary[0]):
+            post_discord(url, m)
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
     dry = "--dry-run" in args; force = "--force" in args
     local = Path(args[args.index("--local") + 1]) if "--local" in args else None
     load_env()
+    if "--track" in args:
+        now_t = pd.Timestamp(args[args.index("--now") + 1]) if "--now" in args else pd.Timestamp(datetime.now(timezone.utc)).tz_convert(None)
+        since = pd.Timestamp(args[args.index("--since") + 1]) if "--since" in args else now_t - pd.Timedelta(days=30)
+        return track(local, now_t, since, "--post" in args)
     if "--why" in args:
         now_w = pd.Timestamp(args[args.index("--now") + 1]) if "--now" in args else pd.Timestamp(datetime.now(timezone.utc)).tz_convert(None)
         return why(args[args.index("--why") + 1] if len(args) > args.index("--why") + 1 else "BTC", local, now_w)
@@ -693,7 +836,10 @@ def main() -> int:
             # include every new candle since the last run (missed runs), oldest first
             new_idx = [k for k in range(len(d)) if (done is None or d.index[k] > done)] if not force else [len(d) - 1]
             for k in new_idx[-6:]:
-                trade_lines[tf] += dante_lines(sym, tf, ev, k, risk[tf])
+                new_lines = dante_lines(sym, tf, ev, k, risk[tf])
+                trade_lines[tf] += new_lines
+                if new_lines and not dry:
+                    journal(sym, tf, d, ev, k)
     if len(daily_by) < max(5, len(syms) // 2):
         msg = f"⚠️ Dante notifier: data failed for {fails} of {len(syms)} coins, alerts skipped this run."
         log.error(msg); send(msg); return 1
