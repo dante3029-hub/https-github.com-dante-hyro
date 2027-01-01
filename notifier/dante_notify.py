@@ -942,7 +942,7 @@ def main() -> int:
                     w = "BUY" if a > 0 else "SELL" if a < 0 else "EXIT"
                     changes.append(f"{'🟢' if a > 0 else '🔴' if a < 0 else '⚪'} {w} {nm} — {nice(sym)}")
             rows.append((sym, S["mom"][-1], S["mom"][-2], S["leg"][-1], S["leg"][-2],
-                         S["t1040"][-1] == 1 and S["sts"][-1] == 1 and S["turtle"][-1] == 1))
+                         S["t1040"][-1] == 1 and S["sts"][-1] == 1 and S["turtle"][-1] == 1, float(daily.close.iloc[-1])))
         lines = []
         mom_now = [r for r in rows if np.isfinite(r[1])]; mom_prev = [r for r in rows if np.isfinite(r[2])]
         if len(mom_now) >= 12:
@@ -950,12 +950,23 @@ def main() -> int:
             top_prev = {r[0] for r in sorted(mom_prev, key=lambda r: -r[2])[:6]} if len(mom_prev) >= 12 else set()
             agree_now = [r for r in rows if r[0] in top_now and np.isfinite(r[3]) and r[3] > 0]
             agree_prev = {r[0] for r in rows if r[0] in top_prev and np.isfinite(r[4]) and r[4] > 0}
-            new = [f"{nice(r[0])}{'★' if r[5] else ''}" for r in agree_now if r[0] not in agree_prev]
+            new = [f"{nice(r[0])}{'★' if r[5] else ''} @ {fmt_px(r[6])}" for r in agree_now if r[0] not in agree_prev]
+            if not dry:                                          # record new picks with their price in alerts.csv
+                try:
+                    fresh = not JOURNAL.exists()
+                    with open(JOURNAL, "a") as f:
+                        if fresh:
+                            f.write("candle_closed_utc,symbol,tf,kind,side,price,stop\n")
+                        for r in agree_now:
+                            if r[0] not in agree_prev:
+                                f.write(f"{(dlast + TF_DELTA['1D']).isoformat()},{r[0]},1D,AGREE{'_STAR' if r[5] else ''},1,{r[6]:.10g},nan\n")
+                except Exception as e:
+                    log.warning("could not write agree picks to alerts.csv: %s", e)
             still = [f"{nice(r[0])}{'★' if r[5] else ''}" for r in agree_now if r[0] in agree_prev]
             lines.append(f"✅ **Everything agrees — NEW LONG:** {', '.join(new) if new else 'none'}")
             if still:
                 lines.append(f"   still agreeing: {', '.join(still)}")
-            lines.append("   (momentum top 6 + trend leg long, hold ~7 days · ★ = all 3 trend systems long)")
+            lines.append("   (momentum top 6 + trend leg long, hold ~7 days · ★ = all 3 trend systems long · @ = daily close)")
         lines.append("")
         lines.append(f"**Daily trend systems — changes ({len(changes)}):**" if changes else "Daily trend systems: no changes.")
         lines += changes
