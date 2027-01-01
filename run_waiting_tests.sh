@@ -3,7 +3,7 @@
 set -u
 cd "$(dirname "$0")"
 BASE=https://raw.githubusercontent.com/dante3029-hub/https-github.com-dante-hyro/research/nov-2026
-for f in dante_st_hist.py risk_cap.py exit_bank.py more_risk.py bank_8h.py agree_book.py star_hist.py star_pair.py; do curl -fsSL -o "$f.new" "$BASE/$f" && mv "$f.new" "$f" || { echo "download failed: $f"; exit 1; }; done
+for f in dante_st_hist.py risk_cap.py exit_bank.py more_risk.py bank_8h.py agree_book.py star_hist.py star_pair.py take_profit.py; do curl -fsSL -o "$f.new" "$BASE/$f" && mv "$f.new" "$f" || { echo "download failed: $f"; exit 1; }; done
 : > results.txt
 run() { echo; echo "##### $1"; shift; "$@" 2>&1 | grep -v "bars$" | tail -n 40; }
 {
@@ -11,6 +11,6 @@ run() { echo; echo "##### $1"; shift; "$@" 2>&1 | grep -v "bars$" | tail -n 40; 
   run "2. BANK HALF on 8h alone" python3 bank_8h.py --hist
   run "3. STAR on its own"       python3 star_hist.py --hist
   run "4. 8h + STAR together"    python3 star_pair.py --hist
+  run "5. SELL EVERYTHING AT +15%" python3 take_profit.py --hist
   echo; echo "ALL DONE"
-} > results.txt 2>&1
-cat results.txt
+} 2>&1 | tee results.txt
