@@ -26,7 +26,7 @@ di = days.get_indexer(T.inn.dt.floor("D")); r, w = T.r.to_numpy(), (T.r * T.k).t
 def eq(keep): e = pd.Series(np.where(keep, w, 0), T.out).sort_index().cumsum(); return w[keep].sum() / yrs, (e - e.cummax()).min()
 a, b = eq(np.ones(len(T), bool)); print(f"{len(T)} trades, {r.mean():+.3f}R each, {a:+.1f}%/yr, worst drawdown {b:.1f}% (profit booked at exit)\n"); wins = []
 for nm, m in M.items():
-    s = m[di]; sk = r[s].mean(); ctl = np.array([r[np.roll(m, int(x))[di]].mean() for x in rg.integers(20, len(days) - 20, 2000)]); pv = (1 + (ctl <= sk).sum()) / 2001; x1, x2 = r[s & h1].mean(), r[s & ~h1].mean(); y, dd = eq(~s); ok = x1 < 0 and x2 < 0 and pv < .01; wins += [nm] * ok
+    s = m[di]; sk = r[s].mean(); ctl = np.array([r[np.roll(m, int(x))[di]].mean() for x in rg.integers(20, len(days) - 20, 2000)]); pv = (1 + (ctl <= sk).sum()) / 2001; x1, x2 = r[s & h1].mean(), r[s & ~h1].mean(); y, dd = eq(~s); ok = x1 < 0 and x2 < 0 and pv < .01; wins += [nm] if ok else []
     print(f"  {nm:<10} paused {m.mean()*100:2.0f}% of days, skips {s.sum():4d} trades averaging {sk:+.3f}R (halves {x1:+.3f} / {x2:+.3f}); random pauses {ctl.mean():+.3f}R, p {pv:.3f} | account {y:+.1f}%/yr, drawdown {dd:.1f}%  -> {'PASS' if ok else 'REJECT'}")
 pr = np.array([zr[i - 1] if i else np.nan for i in np.searchsorted(zo, T.inn.to_numpy(), side="right")]); l5 = np.array([i >= 5 and (zr[i - 5:i] <= 0).all() for i in np.searchsorted(zo, T.inn.to_numpy(), side="right")])
 print(f"\n  (info) next trade after a win {r[pr>0].mean():+.3f}R ({(r[pr>0]>0).mean()*100:.0f}% win), after a loss {r[pr<=0].mean():+.3f}R ({(r[pr<=0]>0).mean()*100:.0f}% win), after 5+ losses in a row {r[l5].mean():+.3f}R ({(r[l5]>0).mean()*100:.0f}% win, {l5.sum()} trades)")
