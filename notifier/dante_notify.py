@@ -767,11 +767,86 @@ def track(local: Path | None, now: pd.Timestamp, since: pd.Timestamp, post: bool
     return 0
 
 
+
+def track_agree(local: Path | None, now: pd.Timestamp, since: pd.Timestamp, hold_days: int = 7) -> int:
+    """python3 dante_notify.py --track-agree [--since 2026-12-01] : replays the daily "Everything agrees" picks
+    (momentum top 6 + trend leg long, the same code as the daily summary) and scores every NEW pick: buy at the
+    daily close it appeared on, sell `hold_days` later (or mark to the last close if that hasn't come yet), fees
+    0.085% a side. Benchmark: the average of ALL coins over the same days. ★ = all 3 trend systems long. Read-only."""
+    if os.environ.get("COINS"):
+        syms = [x.strip().upper() + ("" if x.strip().upper().endswith("USDT") else "USDT") for x in os.environ["COINS"].split(",") if x.strip()]
+    elif local:
+        syms = sorted(p.name.replace("_1h.csv", "") + "USDT" for p in local.glob("*_1h.csv"))
+    else:
+        syms = bybit_universe(int(env_float("TOP_N", 60)))
+    fetch = (lambda x: local_klines(local, x, "1D", now)) if local else (lambda x: bybit_klines(x, "1D", now))
+    S, C = {}, {}
+    for sym in syms:
+        try:
+            d = fetch(sym)
+        except Exception as e:
+            log.warning("%s: fetch error %s", sym, e); continue
+        if d is None or len(d) < 60:
+            continue
+        sy = daily_systems(d)
+        S[sym] = pd.DataFrame({k: sy[k] for k in ("leg", "mom", "t1040", "sts", "turtle")}, index=d.index)
+        C[sym] = d.close
+    if len(S) < 12:
+        print("not enough coins with daily data"); return 1
+    close = pd.DataFrame(C).sort_index(); days = close.index[close.index >= since.normalize() - pd.Timedelta(days=1)]
+    picks, prev = [], set()
+    for k, day in enumerate(days):
+        rows = []
+        for sym, df in S.items():
+            if day in df.index:
+                r = df.loc[day]
+                if np.isfinite(r.mom):
+                    rows.append((sym, r.mom, r.leg, r.t1040 == 1 and r.sts == 1 and r.turtle == 1))
+        if len(rows) < 12:
+            prev = set(); continue
+        top = {x[0] for x in sorted(rows, key=lambda x: -x[1])[:6]}
+        agree = {x[0] for x in rows if x[0] in top and np.isfinite(x[2]) and x[2] > 0}
+        star = {x[0] for x in rows if x[3]}
+        if day >= since.normalize():
+            for sym in sorted(agree - prev):
+                picks.append(dict(day=day, sym=sym, star=sym in star))
+        prev = agree
+    if not picks:
+        print("no new agree picks in this window"); return 0
+    out = []
+    for p in picks:
+        col = close[p["sym"]].dropna(); i0 = col.index.get_loc(p["day"])
+        i1 = min(i0 + hold_days, len(col) - 1); done = i0 + hold_days <= len(col) - 1
+        r = col.iloc[i1] / col.iloc[i0] - 1 - 2 * FEE_SIDE
+        span = close.loc[p["day"]:col.index[i1]]
+        bench = (span.iloc[-1] / span.iloc[0] - 1).dropna().mean() - 2 * FEE_SIDE if len(span) > 1 else 0.0
+        out.append(dict(p, ret=r, bench=bench, days=i1 - i0, done=done))
+    df = pd.DataFrame(out)
+    def line(x, nm):
+        return (f"{nm}: {len(x)} picks, avg {x.ret.mean()*100:+.1f}% vs all coins {x.bench.mean()*100:+.1f}% "
+                f"(edge {(x.ret - x.bench).mean()*100:+.1f}%), winners {100*(x.ret > 0).mean():.0f}%")
+    print(f"✅ Everything-agrees picks since {since.strftime('%d %b %Y')} ({len(S)} coins, hold {hold_days} days, fees incl.)")
+    print("  " + line(df, "all picks"))
+    if df.star.any(): print("  " + line(df[df.star], "★ picks (all 3 trend systems long)"))
+    if (~df.star).any(): print("  " + line(df[~df.star], "non-★ picks"))
+    print("")
+    for r in out:
+        print(f"  {r['day'].strftime('%d %b')}  {nice(r['sym']):<10}{'★' if r['star'] else ' '}  {r['ret']*100:+6.1f}%  "
+              f"(all coins {r['bench']*100:+5.1f}%)  {r['days']}d{'' if r['done'] else ' so far'}")
+    if not local:
+        print("\nNote: coins are today's top list, so the replay can differ a little from the summaries you were sent.")
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
     dry = "--dry-run" in args; force = "--force" in args
     local = Path(args[args.index("--local") + 1]) if "--local" in args else None
     load_env()
+    if "--track-agree" in args:
+        now_t = pd.Timestamp(args[args.index("--now") + 1]) if "--now" in args else pd.Timestamp(datetime.now(timezone.utc)).tz_convert(None)
+        since = pd.Timestamp(args[args.index("--since") + 1]) if "--since" in args else now_t - pd.Timedelta(days=30)
+        return track_agree(local, now_t, since)
     if "--track" in args:
         now_t = pd.Timestamp(args[args.index("--now") + 1]) if "--now" in args else pd.Timestamp(datetime.now(timezone.utc)).tz_convert(None)
         since = pd.Timestamp(args[args.index("--since") + 1]) if "--since" in args else now_t - pd.Timedelta(days=30)
