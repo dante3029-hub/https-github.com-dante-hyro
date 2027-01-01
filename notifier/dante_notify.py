@@ -30,7 +30,7 @@ SETUP (server)
 OPTIONS  --dry-run  --test-webhook  --force (resend the latest candle)
          --why BTC,AAVE (read-only: each recent Supertrend flip and whether it was alerted, and if not, why)
          --local DIR --now "2026-09-20 08:00" (testing on taker_data 1h CSVs)
-ENV      TIMEFRAMES=4h,8h  TOP_N=60  MIN_AGE_DAYS=60  RISK_4H=0.5  RISK_8H=0.35  RISK_12H=0.25 (risk per trade, % of account)  COINS=ETH,SOL,... (override)
+ENV      TIMEFRAMES=4h,8h  TOP_N=60  MIN_AGE_DAYS=60  DAILY_ALL=0 (daily book on tested coins; 1 = all crypto)  RISK_4H=0.5  RISK_8H=0.35  RISK_12H=0.25 (risk per trade, % of account)  COINS=ETH,SOL,... (override)
 """
 from __future__ import annotations
 
@@ -772,13 +772,16 @@ def track_agree(local: Path | None, now: pd.Timestamp, since: pd.Timestamp, hold
     """python3 dante_notify.py --track-agree [--since 2026-12-01] : replays the daily "Everything agrees" picks
     (momentum top 6 + trend leg long, the same code as the daily summary) and scores every NEW pick: buy at the
     daily close it appeared on, sell `hold_days` later (or mark to the last close if that hasn't come yet), fees
-    0.085% a side. Benchmark: the average of ALL coins over the same days. ★ = all 3 trend systems long. Read-only."""
+    0.085% a side. Benchmark: the average of ALL coins over the same days. ★ = all 3 trend systems long. Read-only.
+    Default coins: the tested list (what the daily book uses); --all = every crypto perp in the top 60."""
     if os.environ.get("COINS"):
         syms = [x.strip().upper() + ("" if x.strip().upper().endswith("USDT") else "USDT") for x in os.environ["COINS"].split(",") if x.strip()]
     elif local:
         syms = sorted(p.name.replace("_1h.csv", "") + "USDT" for p in local.glob("*_1h.csv"))
-    else:
+    elif "--all" in sys.argv:
         syms = bybit_universe(int(env_float("TOP_N", 60)))
+    else:                                    # default: the tested coins, as the daily book uses
+        syms = [x for x in bybit_ranked() if norm_base(x[:-4]) in TESTED][:int(env_float("TOP_N", 60))]
     fetch = (lambda x: local_klines(local, x, "1D", now)) if local else (lambda x: bybit_klines(x, "1D", now))
     S, C = {}, {}
     for sym in syms:
@@ -834,7 +837,7 @@ def track_agree(local: Path | None, now: pd.Timestamp, since: pd.Timestamp, hold
         print(f"  {r['day'].strftime('%d %b')}  {nice(r['sym']):<10}{'★' if r['star'] else ' '}  {r['ret']*100:+6.1f}%  "
               f"(all coins {r['bench']*100:+5.1f}%)  {r['days']}d{'' if r['done'] else ' so far'}")
     if not local:
-        print("\nNote: coins are today's top list, so the replay can differ a little from the summaries you were sent.")
+        print("\nNote: tested coins only (add --all for every crypto perp); ranked by today's volume, so it can differ a little from what you were sent.")
     return 0
 
 
@@ -932,9 +935,12 @@ def main() -> int:
     if force or (not first_run and (done_d is None or dlast > done_d)):
         sysname = {"t1040": "Trend 10/40", "sts": "ST+structure", "turtle": "Turtle S2"}
         changes, rows = [], []
+        daily_all = os.environ.get("DAILY_ALL", "0") == "1"
         for sym, daily in daily_by.items():
             if daily.index[-1] != dlast or len(daily) < 60:
                 continue
+            if not daily_all and norm_base(sym[:-4]) not in TESTED:
+                continue                     # the daily book was validated on established coins only
             S = daily_systems(daily)
             for k, nm in sysname.items():
                 a, b = S[k][-1], S[k][-2]
