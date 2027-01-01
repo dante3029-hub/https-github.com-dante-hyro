@@ -24,6 +24,7 @@ def load_local():
     for f in sorted(os.listdir("taker_data")):
         k = pd.read_csv(f"taker_data/{f}"); k.index = pd.to_datetime(k.open_time, unit="ms"); k = k[~k.index.duplicated()].sort_index()[list(AGG)].apply(pd.to_numeric, errors="coerce").dropna()
         x = k.resample("4h").agg(AGG).dropna(); y = k.resample("8h").agg(AGG).dropna(); c = f.split("_")[0]
+        if c.startswith("1000") and os.path.exists(f"taker_data/{f[4:]}"): continue   # same coin under two names (PEPE, SHIB); fixed after the first local run
         if len(x) > 600: a[c], b[c] = x, y
     return a, b, pd.Timestamp("2025-01-05")
 def load_hist():
@@ -123,6 +124,17 @@ def props(T, M, G, vs):
     for v in vs:
         for m in (.2, .3, .5, .75, 1, 1.5):
             p = prop(T, M, G, v, m); f = prop(T, M, G, v, m, True); print(f"  {v:<8} {.5*m:.2f}/{.35*m:.3f}%   {p[0]:4.0f}%  {p[1]:4.0f}%   {p[2]:5.0f}       |   {f[0]:4.0f}%       {f[1]:+5.1f}% / {f[2]:+5.1f}%", flush=True)
+def compound(T, M, G, w):
+    """(info) bets sized from the account at each entry, as in real life: yearly growth % and worst fall from a peak %"""
+    n = len(G); E = np.ones(n + 1); A, B, r = T.a.to_numpy(), T.b.to_numpy(), T.r.to_numpy(); real = 1.; live = []; at = {}
+    for i in np.flatnonzero(w): at.setdefault(A[i], []).append(i)
+    for t in range(n):
+        live += [(i, w[i] / 100 * E[t]) for i in at.get(t, [])]; op = 0; keep = []
+        for i, s in live:
+            if t == B[i] - 1: real += s * r[i]
+            else: op += s * M[i][0][t - A[i]]; keep.append((i, s))
+        live = keep; E[t + 1] = max(real + op, 1e-9)
+    return 100 * (E[-1] ** (2190 / n) - 1), 100 * (E / np.maximum.accumulate(E) - 1).min()
 def best(res):
     c = [v for v in res if v != "LIVE" and res[v]["y1"] > res["LIVE"]["y1"] and res[v]["y2"] > res["LIVE"]["y2"]]; return max(c, key=lambda v: res[v]["y"]) if c else None
 def selftest():
@@ -144,4 +156,7 @@ if __name__ == "__main__":
     res = compare(T, M, G, split); pk = sys.argv[sys.argv.index("--pick") + 1] if "--pick" in sys.argv else (None if H else best(res))
     if H and pk: R, L = res[pk], res["LIVE"]; print("\n  PRE-REGISTERED VERDICT for", pk, ":", "PASS" if R["y1"] > L["y1"] and R["y2"] > L["y2"] and R["p"] >= .9 else "REJECT")
     elif not H: print("\n  PICK to take to 2019-23:", pk)
+    print("\n  COMPOUNDED, risk as % of the account at each entry:")
+    for v in ("LIVE", "TOP15", "TOP30"):
+        for m in (.25, .5, 1): y, d = compound(T, M, G, sizes(T, M, v, m)); print(f"  {v:<8} {.5*m:.3f}/{.35*m:.3f}%  {y:+6.1f}%/yr  worst fall {d:6.1f}%")
     props(T, M, G, ["LIVE"] + ([pk] if pk else []))
